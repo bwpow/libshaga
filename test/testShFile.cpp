@@ -6,6 +6,7 @@ Copyright (c) 2012-2026, SAGE team s.r.o., Samuel Kupka
 All rights reserved.
 *******************************************************************************/
 #include <gtest/gtest.h>
+#include <filesystem>
 #ifndef OS_WIN
 	#include <sys/stat.h>
 	#include <fcntl.h>
@@ -175,6 +176,14 @@ TEST (ShFile, NewFileRespectsMaskEvenWithUmask)
 	}
 	::umask (old_umask);
 }
+
+#ifdef O_NOATIME
+TEST (ShFile, ReadFallsBackWhenNoAtimeIsNotPermitted)
+{
+	ShFile input ("/etc/passwd"sv, ShFile::mREAD);
+	EXPECT_FALSE (input.read_whole_file ().empty ());
+}
+#endif // O_NOATIME
 #endif // OS_WIN
 
 #ifndef OS_WIN
@@ -256,10 +265,358 @@ TEST (ShFile, ReadJsonFdopenAndParseFailuresDoNotLeakDescriptors)
 	}
 	ShFile invalid (invalid_path.path (), ShFile::mREAD);
 	const size_t before_parse = count_open_descriptors ();
-	for (size_t i = 0; i < 32; ++i) {
+	for (size_t i = 0; (i < 32); ++i) {
 		EXPECT_THROW ((void) invalid.read_json (true), CommonException);
 		EXPECT_EQ (0, invalid.tell ());
 	}
 	EXPECT_EQ (before_parse, count_open_descriptors ());
+}
+
+TEST (ShFile, OverwriteCallbackRunsBeforeTruncate)
+{
+	TempFileGuard tmp (make_temp_path ());
+	{
+		ShFile original (tmp.path (), ShFile::mW);
+		original.write ("preserve"sv);
+	}
+
+	ShFile replacement;
+	replacement.set_file_name (tmp.path (), ShFile::mW);
+	replacement.set_callback ([](ShFile &, const ShFile::CallbackAction action) -> bool {
+		return (ShFile::CallbackAction::OVERWRITE != action);
+	});
+	EXPECT_THROW (replacement.open (), CommonException);
+
+	ShFile check (tmp.path (), ShFile::mREAD);
+	EXPECT_EQ ("preserve"sv, check.read_whole_file ());
+}
+
+#ifdef OS_LINUX
+TEST (ShFile, OverwriteCallbackDoesNotTruncateDevice)
+{
+	ShFile file {"/dev/null"sv, ShFile::mW, ShFile::mask600, false};
+	file.set_callback ([](ShFile &, const ShFile::CallbackAction) -> bool {
+		return true;
+	});
+	EXPECT_NO_THROW (file.open ());
+	EXPECT_NO_THROW (file.write ("discard"sv));
+	EXPECT_NO_THROW (file.close ());
+}
+#endif // OS_LINUX
+
+TEST (ShFile, FailedRenameRetainsUnownedStage)
+{
+	TempFileGuard stage {make_temp_path ()};
+	const std::string destination {stage.path () + ".dir"s};
+	ASSERT_EQ (0, ::mkdir (destination.c_str (), 0700));
+	{
+		ShFile file {stage.path (), ShFile::mW};
+		file.set_rename_on_close_file_name (destination);
+		file.write ("recover"sv);
+		EXPECT_THROW (file.close (), CommonException);
+	}
+	EXPECT_TRUE (FS::is_file (stage.path ()));
+	EXPECT_EQ (0, ::rmdir (destination.c_str ()));
+}
+
+TEST (ShFile, FailedRenameCleansOwnedStageOnDestruct)
+{
+	TempFileGuard stage {make_temp_path ()};
+	const std::string destination {stage.path () + ".dir"s};
+	ASSERT_EQ (0, ::mkdir (destination.c_str (), 0700));
+	{
+		ShFile file {stage.path (), ShFile::mW};
+		file.set_rename_on_close_file_name (destination);
+		file.set_unlink_on_destruct (true);
+		file.write ("discard"sv);
+		EXPECT_THROW (file.close (), CommonException);
+		EXPECT_TRUE (FS::is_file (stage.path ()));
+	}
+	EXPECT_FALSE (FS::is_file (stage.path ()));
+	EXPECT_EQ (0, ::rmdir (destination.c_str ()));
+}
+
+TEST (ShFile, OpenCallbackFailureClosesWithoutPublishingAndAllowsReuse)
+{
+	TempFileGuard stage {make_temp_path ()};
+	TempFileGuard final {stage.path () + ".final"s};
+	{
+		ShFile original {stage.path (), ShFile::mW};
+		original.write ("existing"sv);
+	}
+
+	ShFile file {};
+	int failed_fd {-1};
+	file.set_file_name (stage.path (), ShFile::mRW);
+	file.set_rename_on_close_file_name (final.path ());
+	file.set_callback ([&failed_fd](ShFile &callback_file, const ShFile::CallbackAction action) -> bool {
+		if (ShFile::CallbackAction::OPEN == action) {
+			failed_fd = callback_file.get_file_descriptor ();
+			throw std::runtime_error {"injected open callback failure"};
+		}
+		return true;
+	});
+	EXPECT_THROW (file.open (), std::runtime_error);
+	EXPECT_FALSE (file.is_opened ());
+	errno = 0;
+	EXPECT_EQ (-1, ::fcntl (failed_fd, F_GETFD));
+	EXPECT_EQ (EBADF, errno);
+	EXPECT_NO_THROW (file.close ());
+	EXPECT_FALSE (FS::is_file (final.path ()));
+	{
+		ShFile check {stage.path (), ShFile::mREAD};
+		EXPECT_EQ ("existing"sv, check.read_whole_file ());
+	}
+
+	file.unset_callback ();
+	file.set_mode (ShFile::mW);
+	EXPECT_NO_THROW (file.open ());
+	file.write ("reused"sv);
+	EXPECT_NO_THROW (file.close ());
+	ShFile check {final.path (), ShFile::mREAD};
+	EXPECT_EQ ("reused"sv, check.read_whole_file ());
+}
+
+TEST (ShFile, OpenCallbackFailureDestructorDoesNotPublish)
+{
+	TempFileGuard stage {make_temp_path ()};
+	TempFileGuard final {stage.path () + ".final"s};
+	{
+		ShFile original {stage.path (), ShFile::mW};
+		original.write ("existing"sv);
+	}
+	{
+		ShFile file {};
+		file.set_file_name (stage.path (), ShFile::mRW);
+		file.set_rename_on_close_file_name (final.path ());
+		file.set_callback ([](ShFile &, const ShFile::CallbackAction action) -> bool {
+			if (ShFile::CallbackAction::OPEN == action) {
+				throw std::runtime_error {"injected open callback failure"};
+			}
+			return true;
+		});
+		EXPECT_THROW (file.open (), std::runtime_error);
+	}
+	EXPECT_FALSE (FS::is_file (final.path ()));
+	ShFile check {stage.path (), ShFile::mREAD};
+	EXPECT_EQ ("existing"sv, check.read_whole_file ());
+}
+
+TEST (ShFile, FailedExclusiveOpenNeverUnlinksExistingPath)
+{
+	TempFileGuard tmp (make_temp_path ());
+	{
+		ShFile original (tmp.path (), ShFile::mW);
+		original.write ("owner"sv);
+	}
+
+	{
+		ShFile contender;
+		contender.set_file_name (tmp.path (), ShFile::mBRANDNEW);
+		contender.set_unlink_on_destruct (true);
+		EXPECT_THROW (contender.open (), CommonException);
+	}
+
+	ShFile check (tmp.path (), ShFile::mREAD);
+	EXPECT_EQ ("owner"sv, check.read_whole_file ());
+}
+
+TEST (ShFile, UnlinkOnDestructRemovesSuccessfullyOpenedPath)
+{
+	TempFileGuard tmp (make_temp_path ());
+	int unlink_callbacks {0};
+	{
+		ShFile file (tmp.path (), ShFile::mW);
+		file.set_callback ([&unlink_callbacks](ShFile &, const ShFile::CallbackAction action) -> bool {
+			if (ShFile::CallbackAction::UNLINK == action) {
+				++unlink_callbacks;
+			}
+			return true;
+		});
+		file.set_unlink_on_destruct (true);
+		file.write ("temporary"sv);
+	}
+	EXPECT_EQ (1, unlink_callbacks);
+	EXPECT_FALSE (FS::is_file (tmp.path ()));
+}
+
+TEST (ShFile, DestructorDoesNotUnlinkReusedPath)
+{
+	TempFileGuard tmp (make_temp_path ());
+	{
+		ShFile first (tmp.path (), ShFile::mW);
+		first.write ("first"sv);
+		first.set_unlink_on_destruct (true);
+
+		ASSERT_EQ (0, ::unlink (tmp.path ().c_str ()));
+		ShFile second (tmp.path (), ShFile::mW);
+		second.write ("second"sv);
+		second.close ();
+	}
+
+	ShFile check (tmp.path (), ShFile::mREAD);
+	EXPECT_EQ ("second"sv, check.read_whole_file ());
+}
+
+TEST (ShFile, DanglingSymlinkCreationAndTouchPreserveLink)
+{
+	TempFileGuard target (make_temp_path ());
+	const std::string link {target.path () + ".link"s};
+	const std::string absolute_target {std::filesystem::absolute (target.path ()).string ()};
+	ASSERT_EQ (0, ::symlink (absolute_target.c_str (), link.c_str ()));
+
+	{
+		ShFile file (link, ShFile::mW, ShFile::mask600);
+		file.write ("through-link"sv);
+	}
+	struct stat lst {};
+	ASSERT_EQ (0, ::lstat (link.c_str (), &lst));
+	EXPECT_TRUE (S_ISLNK (lst.st_mode));
+	struct stat st {};
+	ASSERT_EQ (0, ::stat (target.path ().c_str (), &st));
+	EXPECT_EQ (static_cast<mode_t> (0600), st.st_mode & 0777);
+
+	ASSERT_EQ (0, ::unlink (target.path ().c_str ()));
+	ShFile touch_file {link, ShFile::mREAD, ShFile::mask644, false};
+	EXPECT_NO_THROW (touch_file.touch ());
+	ASSERT_EQ (0, ::stat (target.path ().c_str (), &st));
+	EXPECT_EQ (static_cast<mode_t> (0644), st.st_mode & 0777);
+	EXPECT_EQ (0, ::unlink (link.c_str ()));
+}
+
+TEST (ShFile, TouchPreservesFifoAndAppliesCreationMask)
+{
+	TempFileGuard created (make_temp_path ());
+	const mode_t old_umask {::umask (0077)};
+	ShFile touch_file {created.path (), ShFile::mREAD, ShFile::mask666, false};
+	EXPECT_NO_THROW (touch_file.touch ());
+	::umask (old_umask);
+	struct stat st {};
+	ASSERT_EQ (0, ::stat (created.path ().c_str (), &st));
+	EXPECT_EQ (static_cast<mode_t> (0666), st.st_mode & 0777);
+
+	const std::string fifo {make_temp_path () + ".fifo"s};
+	ASSERT_EQ (0, ::mkfifo (fifo.c_str (), 0600));
+	ShFile fifo_file {fifo, ShFile::mREAD, ShFile::mask644, false};
+	EXPECT_THROW (fifo_file.touch (), CommonException);
+	ASSERT_EQ (0, ::lstat (fifo.c_str (), &st));
+	EXPECT_TRUE (S_ISFIFO (st.st_mode));
+	EXPECT_EQ (0, ::unlink (fifo.c_str ()));
+}
+
+TEST (ShFile, RenameFailureIsReportedAndStageIsRecoverable)
+{
+	TempFileGuard stage (make_temp_path ());
+	const std::string final {stage.path () + ".missing/final"s};
+	{
+		ShFile file;
+		file.set_file_name (stage.path (), ShFile::mW);
+		file.set_rename_on_close_file_name (final);
+		file.open ();
+		file.write ("recover"sv);
+		EXPECT_THROW (file.close (), CommonException);
+		EXPECT_EQ (final, file.get_rename_on_close_file_name<std::string> ());
+	}
+	EXPECT_TRUE (FS::is_file (stage.path ()));
+}
+
+TEST (ShFile, CloseGuardSuppressesPublicationDuringUnwind)
+{
+	TempFileGuard stage (make_temp_path ());
+	TempFileGuard final (stage.path () + ".final"s);
+	try {
+		ShFile file;
+		file.set_file_name (stage.path (), ShFile::mW);
+		file.set_rename_on_close_file_name (final.path ());
+		file.open ();
+		auto guard = file.get_close_guard ();
+		file.write ("unfinished"sv);
+		throw std::runtime_error ("abort");
+	}
+	catch (const std::runtime_error &) { }
+
+	EXPECT_TRUE (FS::is_file (stage.path ()));
+	EXPECT_FALSE (FS::is_file (final.path ()));
+}
+
+TEST (ShFile, FormattingFailureCanBeReusedWithoutLosingTarget)
+{
+	TempFileGuard stage (make_temp_path ());
+	TempFileGuard final (stage.path () + ".final"s);
+	ShFile file;
+	file.set_file_name (stage.path (), ShFile::mW);
+	file.set_rename_on_close_file_name (final.path ());
+	file.open ();
+	EXPECT_THROW (file.print ("{"sv, 1), std::exception);
+	EXPECT_THROW (file.close (), CommonException);
+	EXPECT_EQ (final.path (), file.get_rename_on_close_file_name<std::string> ());
+	EXPECT_FALSE (FS::is_file (final.path ()));
+
+	file.open ();
+	file.write ("valid"sv);
+	EXPECT_NO_THROW (file.close ());
+	ShFile check (final.path (), ShFile::mREAD);
+	EXPECT_EQ ("valid"sv, check.read_whole_file ());
+}
+
+TEST (ShFile, DumpCallbackFailurePreventsPublication)
+{
+	TempFileGuard stage (make_temp_path ());
+	TempFileGuard final (stage.path () + ".final"s);
+	ShFile file;
+	file.set_file_name (stage.path (), ShFile::mW);
+	file.set_rename_on_close_file_name (final.path ());
+	file.open ();
+	EXPECT_THROW (file.dump_in_c_format ("bytes"sv, 2, [](const size_t position) -> std::string {
+		if (1 == position) {
+			throw std::runtime_error ("callback failure"s);
+		}
+		return "0x00"s;
+	}), std::runtime_error);
+	EXPECT_THROW (file.close (), CommonException);
+	EXPECT_FALSE (FS::is_file (final.path ()));
+}
+
+TEST (ShFile, CloseAndRenameCallbacksAreBestEffort)
+{
+	TempFileGuard stage (make_temp_path ());
+	TempFileGuard final (stage.path () + ".final"s);
+	ShFile file;
+	file.set_file_name (stage.path (), ShFile::mW);
+	file.set_rename_on_close_file_name (final.path ());
+	file.set_callback ([](ShFile &callback_file, const ShFile::CallbackAction action) -> bool {
+		if (ShFile::CallbackAction::CLOSE == action) {
+			EXPECT_GE (callback_file.get_file_descriptor (), 0);
+			throw std::runtime_error ("close notification"s);
+		}
+		if (ShFile::CallbackAction::RENAME == action) {
+			throw std::runtime_error ("rename notification"s);
+		}
+		return true;
+	});
+	file.open ();
+	file.write ("committed"sv);
+	EXPECT_NO_THROW (file.close ());
+	EXPECT_TRUE (FS::is_file (final.path ()));
+}
+
+TEST (ShFile, ExplicitCloseFailureKeepsOldDestination)
+{
+	TempFileGuard stage (make_temp_path ());
+	TempFileGuard final (stage.path () + ".final"s);
+	{
+		ShFile old (final.path (), ShFile::mW);
+		old.write ("old"sv);
+	}
+	ShFile file;
+	file.set_file_name (stage.path (), ShFile::mW);
+	file.set_rename_on_close_file_name (final.path ());
+	file.open ();
+	file.write ("new"sv);
+	ASSERT_EQ (0, ::close (file.get_file_descriptor ()));
+	EXPECT_THROW (file.close (), CommonException);
+
+	ShFile check (final.path (), ShFile::mREAD);
+	EXPECT_EQ ("old"sv, check.read_whole_file ());
 }
 #endif // OS_WIN

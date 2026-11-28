@@ -7,6 +7,16 @@ All rights reserved.
 *******************************************************************************/
 #include <gtest/gtest.h>
 #include <filesystem>
+#ifndef OS_WIN
+	#include <sys/stat.h>
+	#include <unistd.h>
+#endif // OS_WIN
+#ifdef OS_LINUX
+	#include <endian.h>
+	#include <linux/posix_acl.h>
+	#include <linux/posix_acl_xattr.h>
+	#include <sys/xattr.h>
+#endif // OS_LINUX
 
 using namespace shaga;
 
@@ -32,7 +42,7 @@ namespace {
 
 			~TempIniFile ()
 			{
-				std::error_code ec;
+				std::error_code ec {};
 				std::filesystem::remove (_path, ec);
 			}
 
@@ -41,6 +51,81 @@ namespace {
 				return _path;
 			}
 	};
+
+	class TempIniDirectory {
+		private:
+			std::string _path;
+
+		public:
+			explicit TempIniDirectory (std::string path) :
+				_path (std::move (path))
+			{ }
+
+			~TempIniDirectory ()
+			{
+				std::error_code ec;
+				std::filesystem::remove_all (_path, ec);
+			}
+
+			const std::string &path (void) const
+			{
+				return _path;
+			}
+	};
+
+	#ifdef OS_LINUX
+	struct AclEntry {
+		uint16_t tag {0};
+		uint16_t permissions {0};
+		uint32_t id {static_cast<uint32_t> (ACL_UNDEFINED_ID)};
+	};
+
+	std::string make_posix_acl_xattr (const std::initializer_list<AclEntry> entries)
+	{
+		std::string value {std::string (sizeof (posix_acl_xattr_header) + (entries.size () * sizeof (posix_acl_xattr_entry)), '\0')};
+		posix_acl_xattr_header header {};
+		header.a_version = htole32 (POSIX_ACL_XATTR_VERSION);
+		::memcpy (value.data (), &header, sizeof (header));
+		size_t offset {sizeof (header)};
+		for (const AclEntry &source : entries) {
+			posix_acl_xattr_entry entry {};
+			entry.e_tag = htole16 (source.tag);
+			entry.e_perm = htole16 (source.permissions);
+			entry.e_id = htole32 (source.id);
+			::memcpy (value.data () + offset, &entry, sizeof (entry));
+			offset += sizeof (entry);
+		}
+		return value;
+	}
+
+	std::optional<std::string> read_access_acl_xattr (const std::string &path)
+	{
+		const ssize_t size {::getxattr (path.c_str (), "system.posix_acl_access", nullptr, 0)};
+		if (0 > size) {
+			return std::nullopt;
+		}
+		std::string value {std::string (static_cast<size_t> (size), '\0')};
+		const ssize_t read_size {::getxattr (path.c_str (), "system.posix_acl_access", value.data (), value.size ())};
+		if (0 > read_size) {
+			return std::nullopt;
+		}
+		value.resize (static_cast<size_t> (read_size));
+		return value;
+	}
+
+	bool acl_unavailable_errno (const int error) noexcept
+	{
+		if ((ENOTSUP == error) || (EPERM == error) || (EINVAL == error)) {
+			return true;
+		}
+		#if EOPNOTSUPP != ENOTSUP
+			if (EOPNOTSUPP == error) {
+				return true;
+			}
+		#endif
+		return false;
+	}
+	#endif // OS_LINUX
 }
 
 TEST (INI, load_buffer_basic)
@@ -459,3 +544,259 @@ TEST (INI, save_to_file_preserves_array_brackets)
 	EXPECT_NE (out.find ("hwid[]=DD110001"), std::string::npos);
 	EXPECT_NE (out.find ("dxmd[]=F011005E"), std::string::npos);
 }
+
+TEST (INI, AtomicSaveSupportsNameMaxBasenameAndRejectsEmbeddedNul)
+{
+	INI ini {};
+	ini.set_string ("main", "value", "long-name"sv);
+	const std::string basename {std::string (255, 'n')};
+	TempIniFile target {"./test/"s + basename};
+	EXPECT_NO_THROW (ini.save_to_file (target.path ()));
+	INI restored {target.path ()};
+	EXPECT_EQ ("long-name"sv, restored.get_string ("main", "value"));
+
+	TempIniFile nul_prefix {make_temp_ini_path ()};
+	std::string nul_name {nul_prefix.path ()};
+	nul_name.push_back ('\0');
+	nul_name.append ("ignored");
+	EXPECT_THROW (ini.save_to_file (std::string_view {nul_name.data (), nul_name.size ()}), CommonException);
+	EXPECT_FALSE (FS::is_file (nul_prefix.path ()));
+}
+
+TEST (INI, ShFileOverloadRejectsAlreadyOpenedFileAndHonorsPublication)
+{
+	INI ini;
+	ini.set_string ("main", "value", "new"sv);
+	TempIniFile stage (make_temp_ini_path ());
+	TempIniFile final (make_temp_ini_path ());
+
+	ShFile opened (stage.path (), ShFile::mRW);
+	EXPECT_THROW (ini.save_to_file (opened), CommonException);
+	EXPECT_TRUE (opened.is_opened ());
+	opened.close ();
+	::unlink (stage.path ().c_str ());
+
+	int close_callbacks {0};
+	int rename_callbacks {0};
+	ShFile publishing;
+	publishing.set_file_name (stage.path (), ShFile::mBRANDNEW);
+	publishing.set_mask (ShFile::mask600);
+	publishing.set_rename_on_close_file_name (final.path ());
+	publishing.set_callback ([&close_callbacks, &rename_callbacks](ShFile &, const ShFile::CallbackAction action) -> bool {
+		if (ShFile::CallbackAction::CLOSE == action) {
+			++close_callbacks;
+		}
+		if (ShFile::CallbackAction::RENAME == action) {
+			++rename_callbacks;
+		}
+		return true;
+	});
+	EXPECT_NO_THROW (ini.save_to_file (publishing));
+	EXPECT_EQ (1, close_callbacks);
+	EXPECT_EQ (1, rename_callbacks);
+	INI restored (final.path ());
+	EXPECT_EQ ("new"sv, restored.get_string ("main", "value"));
+}
+
+#ifndef OS_WIN
+TEST (INI, AtomicSavePreservesRegularModeOwnerAndOriginalOnFailure)
+{
+	INI ini;
+	ini.set_string ("main", "value", "replacement"sv);
+	TempIniFile target (make_temp_ini_path ());
+	{
+		ShFile original (target.path (), ShFile::mW, 0640);
+		original.write ("[main]\nvalue=original\n"sv);
+	}
+	struct stat before {};
+	ASSERT_EQ (0, ::stat (target.path ().c_str (), &before));
+	EXPECT_NO_THROW (ini.save_to_file (target.path ()));
+	struct stat after {};
+	ASSERT_EQ (0, ::stat (target.path ().c_str (), &after));
+	EXPECT_EQ (before.st_uid, after.st_uid);
+	EXPECT_EQ (before.st_gid, after.st_gid);
+	EXPECT_EQ (before.st_mode & 07777, after.st_mode & 07777);
+	INI restored (target.path ());
+	EXPECT_EQ ("replacement"sv, restored.get_string ("main", "value"));
+
+	const std::string directory {target.path () + ".dir"s};
+	ASSERT_EQ (0, ::mkdir (directory.c_str (), 0700));
+	const std::string protected_target {directory + "/config.ini"s};
+	{
+		ShFile original (protected_target, ShFile::mW, 0600);
+		original.write ("[main]\nvalue=keep\n"sv);
+	}
+	ASSERT_EQ (0, ::chmod (directory.c_str (), 0500));
+	if (0 != ::geteuid ()) {
+		EXPECT_THROW (ini.save_to_file (protected_target), CommonException);
+	}
+	ASSERT_EQ (0, ::chmod (directory.c_str (), 0700));
+	INI kept (protected_target);
+	EXPECT_EQ ("keep"sv, kept.get_string ("main", "value"));
+	EXPECT_EQ (0, ::unlink (protected_target.c_str ()));
+	EXPECT_EQ (0, ::rmdir (directory.c_str ()));
+}
+
+#ifdef OS_LINUX
+TEST (INI, AtomicSavePreservesExplicitAccessAcl)
+{
+	INI ini {};
+	ini.set_string ("main", "value", "replacement"sv);
+	TempIniFile target {make_temp_ini_path ()};
+	{
+		ShFile original {target.path (), ShFile::mW, 0640};
+		original.write ("[main]\nvalue=original\n"sv);
+	}
+	const std::string acl {make_posix_acl_xattr ({
+		{ACL_USER_OBJ, ACL_READ | ACL_WRITE, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+		{ACL_USER, ACL_READ, static_cast<uint32_t> (::getuid ())},
+		{ACL_GROUP_OBJ, ACL_READ, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+		{ACL_MASK, ACL_READ, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+		{ACL_OTHER, 0, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+	})};
+	if (0 != ::setxattr (target.path ().c_str (), "system.posix_acl_access", acl.data (), acl.size (), 0)) {
+		EXPECT_TRUE (acl_unavailable_errno (errno));
+		return;
+	}
+	const std::optional<std::string> before_acl {read_access_acl_xattr (target.path ())};
+	ASSERT_TRUE (before_acl.has_value ());
+	struct stat before {};
+	ASSERT_EQ (0, ::stat (target.path ().c_str (), &before));
+
+	EXPECT_NO_THROW (ini.save_to_file (target.path ()));
+	const std::optional<std::string> after_acl {read_access_acl_xattr (target.path ())};
+	ASSERT_TRUE (after_acl.has_value ());
+	EXPECT_EQ (before_acl.value (), after_acl.value ());
+	struct stat after {};
+	ASSERT_EQ (0, ::stat (target.path ().c_str (), &after));
+	EXPECT_EQ (before.st_mode & 07777, after.st_mode & 07777);
+	EXPECT_EQ (before.st_uid, after.st_uid);
+	EXPECT_EQ (before.st_gid, after.st_gid);
+}
+
+TEST (INI, AtomicSaveDoesNotInheritAccessAclMissingFromTarget)
+{
+	INI ini {};
+	ini.set_string ("main", "value", "replacement"sv);
+	TempIniDirectory directory {make_temp_ini_path () + ".acl-dir"s};
+	ASSERT_EQ (0, ::mkdir (directory.path ().c_str (), 0700));
+	const std::string target {directory.path () + "/config.ini"s};
+	{
+		ShFile original {target, ShFile::mW, 0640};
+		original.write ("[main]\nvalue=original\n"sv);
+	}
+	errno = 0;
+	ASSERT_EQ (-1, ::getxattr (target.c_str (), "system.posix_acl_access", nullptr, 0));
+	ASSERT_EQ (ENODATA, errno);
+
+	const std::string default_acl {make_posix_acl_xattr ({
+		{ACL_USER_OBJ, ACL_READ | ACL_WRITE | ACL_EXECUTE, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+		{ACL_USER, ACL_READ | ACL_EXECUTE, static_cast<uint32_t> (::getuid ())},
+		{ACL_GROUP_OBJ, ACL_READ | ACL_EXECUTE, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+		{ACL_MASK, ACL_READ | ACL_EXECUTE, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+		{ACL_OTHER, 0, static_cast<uint32_t> (ACL_UNDEFINED_ID)},
+	})};
+	if (0 != ::setxattr (directory.path ().c_str (), "system.posix_acl_default", default_acl.data (), default_acl.size (), 0)) {
+		EXPECT_TRUE (acl_unavailable_errno (errno));
+		return;
+	}
+
+	EXPECT_NO_THROW (ini.save_to_file (target));
+	errno = 0;
+	EXPECT_EQ (-1, ::getxattr (target.c_str (), "system.posix_acl_access", nullptr, 0));
+	EXPECT_EQ (ENODATA, errno);
+	struct stat after {};
+	ASSERT_EQ (0, ::stat (target.c_str (), &after));
+	EXPECT_EQ (static_cast<mode_t> (0640), after.st_mode & 07777);
+}
+
+TEST (INI, AtomicSavePermissionFailureIsValidWithElevatedPrivileges)
+{
+	INI ini {};
+	ini.set_string ("main", "value", "must-not-publish"sv);
+	struct stat before {};
+	ASSERT_EQ (0, ::stat ("/proc/self/status", &before));
+	ASSERT_TRUE (S_ISREG (before.st_mode));
+	EXPECT_THROW (ini.save_to_file ("/proc/self/status"sv), CommonException);
+	struct stat after {};
+	ASSERT_EQ (0, ::stat ("/proc/self/status", &after));
+	EXPECT_EQ (before.st_dev, after.st_dev);
+	EXPECT_EQ (before.st_ino, after.st_ino);
+}
+#endif // OS_LINUX
+
+TEST (INI, AtomicSavePreservesExistingAndDanglingSymlinks)
+{
+	INI ini;
+	ini.set_string ("main", "value", "through-link"sv);
+	TempIniFile target (make_temp_ini_path ());
+	TempIniFile link (make_temp_ini_path ());
+	{
+		ShFile original (target.path (), ShFile::mW, 0640);
+		original.write ("[main]\nvalue=old\n"sv);
+	}
+	const std::string absolute_target {std::filesystem::absolute (target.path ()).string ()};
+	ASSERT_EQ (0, ::symlink (absolute_target.c_str (), link.path ().c_str ()));
+	EXPECT_NO_THROW (ini.save_to_file (link.path ()));
+	struct stat lst {};
+	ASSERT_EQ (0, ::lstat (link.path ().c_str (), &lst));
+	EXPECT_TRUE (S_ISLNK (lst.st_mode));
+	INI restored (target.path ());
+	EXPECT_EQ ("through-link"sv, restored.get_string ("main", "value"));
+	EXPECT_EQ (0, ::unlink (link.path ().c_str ()));
+
+	TempIniFile dangling_target (make_temp_ini_path ());
+	TempIniFile dangling_link (make_temp_ini_path ());
+	const std::string absolute_dangling {std::filesystem::absolute (dangling_target.path ()).string ()};
+	ASSERT_EQ (0, ::symlink (absolute_dangling.c_str (), dangling_link.path ().c_str ()));
+	EXPECT_NO_THROW (ini.save_to_file (dangling_link.path ()));
+	ASSERT_EQ (0, ::lstat (dangling_link.path ().c_str (), &lst));
+	EXPECT_TRUE (S_ISLNK (lst.st_mode));
+	INI dangling_restored (dangling_target.path ());
+	EXPECT_EQ ("through-link"sv, dangling_restored.get_string ("main", "value"));
+	EXPECT_EQ (0, ::unlink (dangling_link.path ().c_str ()));
+}
+
+TEST (INI, NonRegularDestinationIsNotReplaced)
+{
+	INI ini;
+	ini.set_string ("main", "value", "discarded"sv);
+	struct stat before {};
+	ASSERT_EQ (0, ::stat ("/dev/null", &before));
+	ASSERT_TRUE (S_ISCHR (before.st_mode));
+	EXPECT_NO_THROW (ini.save_to_file ("/dev/null"sv));
+	struct stat after {};
+	ASSERT_EQ (0, ::stat ("/dev/null", &after));
+	EXPECT_TRUE (S_ISCHR (after.st_mode));
+	EXPECT_EQ (before.st_rdev, after.st_rdev);
+}
+
+#ifdef SHAGA_THREADING
+TEST (INI, ConcurrentAtomicSavesRemainParseable)
+{
+	TempIniFile target (make_temp_ini_path ());
+	std::vector<std::thread> workers;
+	std::atomic<size_t> successful {0};
+	for (size_t worker {0}; (worker < 6); ++worker) {
+		workers.emplace_back ([worker, &target, &successful]() {
+			INI ini;
+			ini.set_int ("main", "worker", worker);
+			for (size_t iteration {0}; (iteration < 20); ++iteration) {
+				try {
+					ini.save_to_file (target.path ());
+					++successful;
+				}
+				catch (const CommonException &) { }
+			}
+		});
+	}
+	for (std::thread &worker : workers) {
+		worker.join ();
+	}
+
+	INI restored (target.path ());
+	EXPECT_GT (successful, 0u);
+	EXPECT_LE (restored.get_uint64 ("main", "worker", UINT64_MAX), 5u);
+}
+#endif // SHAGA_THREADING
+#endif // OS_WIN

@@ -398,6 +398,12 @@ namespace shaga::BIN {
 		return val;
 	}
 
+	static inline uint32_t _to_uint24 (const void *const buf) noexcept
+	{
+		const auto ptr {reinterpret_cast<const uint8_t *> (buf)};
+		return static_cast<uint32_t> (_to_uint16 (ptr)) | (static_cast<uint32_t> (ptr[2]) << 16);
+	}
+
 	static inline void _to_uint32 (uint32_t &val, const void *const buf, size_t &pos) noexcept
 	{
 		::memcpy (&val, reinterpret_cast<const char *>(buf) + pos, sizeof (uint32_t));

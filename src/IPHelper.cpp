@@ -57,7 +57,7 @@ namespace shaga {
 
 	struct sockaddr_storage IPHelper::NOT (const int af, const struct sockaddr_storage &addr_in)
 	{
-		struct sockaddr_storage addr_out;
+		struct sockaddr_storage addr_out {addr_in};
 
 		if (af == AF_INET) {
 			struct sockaddr_in* addr4_in = (struct sockaddr_in*)&addr_in;
@@ -84,7 +84,7 @@ namespace shaga {
 
 	struct sockaddr_storage IPHelper::AND (const int af, const struct sockaddr_storage &addr_in1, const struct sockaddr_storage &addr_in2)
 	{
-		struct sockaddr_storage addr_out;
+		struct sockaddr_storage addr_out {addr_in1};
 
 		if (af == AF_INET) {
 			struct sockaddr_in* addr4_in1 = (struct sockaddr_in*)&addr_in1;
@@ -113,7 +113,7 @@ namespace shaga {
 
 	struct sockaddr_storage IPHelper::OR (const int af, const struct sockaddr_storage &addr_in1, const struct sockaddr_storage &addr_in2)
 	{
-		struct sockaddr_storage addr_out;
+		struct sockaddr_storage addr_out {addr_in1};
 
 		if (af == AF_INET) {
 			struct sockaddr_in* addr4_in1 = (struct sockaddr_in*)&addr_in1;
@@ -166,39 +166,6 @@ namespace shaga {
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  Private class methods  //////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-	std::string IPHelper::get_byte_mask (const int mask, const size_t offset) const
-	{
-		std::string str;
-		if (offset > 0) {
-			if (_af == AF_INET) {
-				str.append (".");
-			}
-			else if (_af == AF_INET6 && (offset % 2) == 0) {
-				str.append (":");
-			}
-		}
-
-		int m = mask - (offset * 8);
-		uint8_t out = 0;
-
-		for (size_t i = 0; i < 8; ++i) {
-			out <<= 1;
-			if (m > 0) {
-				m--;
-				out |= 1;
-			}
-		}
-
-		if (_af == AF_INET) {
-			str.append (STR::from_int (out, 10));
-		}
-		else if (_af == AF_INET6) {
-			str.append (STR::from_int (out, 16));
-		}
-
-		return str;
-	}
 
 	void IPHelper::test (void) const
 	{
@@ -294,7 +261,11 @@ namespace shaga {
 
 		const size_t mpos = addr.find_last_of ("/");
 		if (mpos != std::string::npos) {
-			_mask = STR::to_uint8 (addr.substr (mpos + 1));
+			const std::string mask_text {addr.substr (mpos + 1)};
+			if (std::string::npos == mask_text.find_first_of ("0123456789")) {
+				cThrow ("Malformed mask specification '{}'"sv, mask_text);
+			}
+			_mask = STR::to_uint8 (mask_text);
 			addr.erase (mpos);
 		}
 
@@ -458,11 +429,8 @@ namespace shaga {
 
 	void IPHelper::set_mask (const int mask)
 	{
-		if (mask < 0 || mask > _max_mask) {
+		if ((0 > mask) || (_max_mask < mask)) {
 			cThrow ("Value out of range"sv);
-		}
-		else {
-			cThrow ("Unknown protocol family"sv);
 		}
 
 		_mask = mask;
@@ -480,26 +448,20 @@ namespace shaga {
 
 		struct sockaddr_in* addr4 = (struct sockaddr_in*)&addr;
 		struct sockaddr_in6* addr6 = (struct sockaddr_in6*)&addr;
-		std::string str;
 
 		switch (_af) {
 			case AF_INET:
 				for (size_t i = 0; i < sizeof (addr4->sin_addr); ++i) {
-					str.append (get_byte_mask (_mask, i));
-				}
-				if (::inet_pton (AF_INET, str.c_str (), &(addr4->sin_addr)) != 1) {
-					cThrow ("Malformed network mask"sv);
+					const int remaining {_mask - static_cast<int> (i * 8)};
+					reinterpret_cast<uint8_t *>(&addr4->sin_addr)[i] = (8 <= remaining) ? UINT8_MAX : ((0 >= remaining) ? 0 : static_cast<uint8_t> (UINT8_MAX << (8 - remaining)));
 				}
 				addr4->sin_family = AF_INET;
 				break;
 
 			case AF_INET6:
 				for (size_t i = 0; i < sizeof (addr6->sin6_addr); ++i) {
-					str.append (get_byte_mask (_mask, i));
-				}
-
-				if (::inet_pton (AF_INET6, str.c_str (), &(addr6->sin6_addr)) != 1) {
-					cThrow ("Malformed network mask"sv);
+					const int remaining {_mask - static_cast<int> (i * 8)};
+					reinterpret_cast<uint8_t *>(&addr6->sin6_addr)[i] = (8 <= remaining) ? UINT8_MAX : ((0 >= remaining) ? 0 : static_cast<uint8_t> (UINT8_MAX << (8 - remaining)));
 				}
 				addr6->sin6_family = AF_INET6;
 				break;

@@ -188,7 +188,9 @@ TEST (STR, int8)
 	EXPECT_TRUE (STR::from_int (static_cast <int8_t> (127)) == "127");
 
 	EXPECT_THROW (STR::to_int8 ("-129"), CommonException);
+	EXPECT_THROW (STR::to_int8 ("-255"), CommonException);
 	EXPECT_THROW (STR::to_int8 ("128"), CommonException);
+	EXPECT_THROW (STR::to_int8 ("-18446744073709551615"), CommonException);
 }
 
 TEST (STR, int16)
@@ -201,7 +203,9 @@ TEST (STR, int16)
 	EXPECT_TRUE (STR::from_int (static_cast <int16_t> (32767)) == "32767");
 
 	EXPECT_THROW (STR::to_int16 ("-32769"), CommonException);
+	EXPECT_THROW (STR::to_int16 ("-65535"), CommonException);
 	EXPECT_THROW (STR::to_int16 ("32768"), CommonException);
+	EXPECT_THROW (STR::to_int16 ("-18446744073709551615"), CommonException);
 
 }
 
@@ -216,6 +220,7 @@ TEST (STR, int32)
 
 	EXPECT_THROW (STR::to_int32 ("-2147483649"), CommonException);
 	EXPECT_THROW (STR::to_int32 ("2147483648"), CommonException);
+	EXPECT_THROW (STR::to_int32 ("-18446744073709551615"), CommonException);
 
 }
 
@@ -277,6 +282,9 @@ TEST (STR, scalar_optional)
 	EXPECT_FALSE (STR::to_int16_optional ("-32769").has_value ());
 	EXPECT_FALSE (STR::to_int32_optional ("broken").has_value ());
 	EXPECT_FALSE (STR::to_int64_optional ("9223372036854775808").has_value ());
+	EXPECT_FALSE (STR::to_int8_optional ("-18446744073709551615").has_value ());
+	EXPECT_FALSE (STR::to_int16_optional ("-18446744073709551615").has_value ());
+	EXPECT_FALSE (STR::to_int32_optional ("-18446744073709551615").has_value ());
 
 	EXPECT_EQ (STR::to_float_optional ("0.22"sv), 0.22f);
 	EXPECT_EQ (STR::to_double_optional ("-75809"sv), -75809.0);
@@ -290,6 +298,9 @@ TEST (STR, scalar_optional)
 	EXPECT_EQ (STR::to_int_optional<bool> ("on"), true);
 	EXPECT_FALSE (STR::to_int_optional<uint8_t> ("256").has_value ());
 	EXPECT_FALSE (STR::to_int_optional<int64_t> ("invalid").has_value ());
+	EXPECT_FALSE (STR::to_int_optional<int8_t> ("-18446744073709551615").has_value ());
+	EXPECT_FALSE (STR::to_int_optional<int16_t> ("-18446744073709551615").has_value ());
+	EXPECT_FALSE (STR::to_int_optional<int32_t> ("-18446744073709551615").has_value ());
 }
 
 TEST (STR, trim)
@@ -341,6 +352,19 @@ TEST (STR, trim)
 	EXPECT_TRUE (ltrim (arr2, sizeof (arr2), chars) == 0);
 	EXPECT_TRUE (rtrim (arr2, sizeof (arr2), chars) == 0);
 	EXPECT_TRUE (trim (arr2, sizeof (arr2), chars) == 0);
+
+	COMMON_VECTOR values {" left  "s, "right\t"s, " middle \n"s};
+	STR::rtrim (values);
+	EXPECT_EQ (" left"sv, values.at (0));
+	EXPECT_EQ ("right"sv, values.at (1));
+	EXPECT_EQ (" middle"sv, values.at (2));
+}
+
+TEST (STR, ReplaceEmptySearchIsNoOp)
+{
+	std::string value {"unchanged"s};
+	STR::replace (value, ""sv, "x"sv);
+	EXPECT_EQ ("unchanged"sv, value);
 }
 
 TEST (STR, split_join)

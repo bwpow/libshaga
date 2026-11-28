@@ -18,10 +18,172 @@ All rights reserved.
 #endif // OS_WIN
 
 namespace shaga {
+	struct _FileIdentity {
+		uint64_t device {0};
+		uint64_t inode {0};
+		bool valid {false};
+	};
+
+	static _FileIdentity _get_fd_identity (const int fd) noexcept
+	{
+		_FileIdentity identity {};
+		#ifdef OS_WIN
+			const intptr_t native_handle {::_get_osfhandle (fd)};
+			if (-1 == native_handle) {
+				return identity;
+			}
+			BY_HANDLE_FILE_INFORMATION information {};
+			if (FALSE == ::GetFileInformationByHandle (reinterpret_cast<HANDLE> (native_handle), &information)) {
+				return identity;
+			}
+			identity.device = static_cast<uint64_t> (information.dwVolumeSerialNumber);
+			identity.inode = (static_cast<uint64_t> (information.nFileIndexHigh) << 32) | static_cast<uint64_t> (information.nFileIndexLow);
+			if (0 == identity.inode) {
+				return identity;
+			}
+		#else
+			struct stat st {};
+			if (0 != ::fstat (fd, &st)) {
+				return identity;
+			}
+			identity.device = static_cast<uint64_t> (st.st_dev);
+			identity.inode = static_cast<uint64_t> (st.st_ino);
+		#endif // OS_WIN
+		identity.valid = true;
+		return identity;
+	}
+
+	static bool _path_matches_identity (const std::string &filename, const _FileIdentity &identity) noexcept
+	{
+		if (false == identity.valid) {
+			return false;
+		}
+
+		#ifdef OS_WIN
+			const HANDLE handle {::CreateFileA (filename.c_str (), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+			if (INVALID_HANDLE_VALUE == handle) {
+				return false;
+			}
+			BY_HANDLE_FILE_INFORMATION information {};
+			const BOOL information_valid {::GetFileInformationByHandle (handle, &information)};
+			(void) ::CloseHandle (handle);
+			if (FALSE == information_valid) {
+				return false;
+			}
+			const uint64_t device {static_cast<uint64_t> (information.dwVolumeSerialNumber)};
+			const uint64_t inode {(static_cast<uint64_t> (information.nFileIndexHigh) << 32) | static_cast<uint64_t> (information.nFileIndexLow)};
+			return ((device == identity.device) && (inode == identity.inode));
+		#else
+			struct stat st {};
+			if ((0 != ::lstat (filename.c_str (), &st)) || (true == S_ISLNK (st.st_mode))) {
+				return false;
+			}
+			return ((static_cast<uint64_t> (st.st_dev) == identity.device) && (static_cast<uint64_t> (st.st_ino) == identity.inode));
+		#endif // OS_WIN
+	}
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  Static functions  ///////////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	#ifndef OS_WIN
+	static bool _resolve_dangling_symlink (const std::string &filename, std::string &resolved)
+	{
+		std::string current {filename};
+		for (size_t count {0}; (count < 40); ++count) {
+			struct stat st {};
+			if (0 != ::lstat (current.c_str (), &st)) {
+				if (ENOENT == errno) {
+					resolved = current;
+					return (current != filename);
+				}
+				return false;
+			}
+
+			if (false == S_ISLNK (st.st_mode)) {
+				return false;
+			}
+
+			std::array<char, PATH_MAX + 1> link {};
+			const ssize_t length {::readlink (current.c_str (), link.data (), PATH_MAX)};
+			if (0 > length) {
+				return false;
+			}
+			link.at (static_cast<size_t> (length)) = '\0';
+
+			if ('/' == link.front ()) {
+				current.assign (link.data (), static_cast<size_t> (length));
+			}
+			else {
+				const size_t slash {current.find_last_of ('/')};
+				if (std::string::npos == slash) {
+					current.assign (link.data (), static_cast<size_t> (length));
+				}
+				else {
+					current.erase (slash + 1);
+					current.append (link.data (), static_cast<size_t> (length));
+				}
+			}
+		}
+
+		errno = ELOOP;
+		return false;
+	}
+	#endif // OS_WIN
+
+	static int _open_with_creation_tracking (const std::string &filename, const int flags, const mode_t mask, bool &created, std::string &creation_path)
+	{
+		created = false;
+		creation_path = filename;
+
+		if ((0 == (flags & O_CREAT)) || (0 != (flags & O_EXCL))) {
+			const int fd {::open (filename.c_str (), flags, mask)};
+			created = ((0 <= fd) && (0 != (flags & O_CREAT)) && (0 != (flags & O_EXCL)));
+			return fd;
+		}
+
+		std::string open_path {filename};
+		for (size_t attempt {0}; (attempt < 16); ++attempt) {
+			int fd {::open (open_path.c_str (), flags | O_EXCL, mask)};
+			if (0 <= fd) {
+				created = true;
+				creation_path = open_path;
+				return fd;
+			}
+			if (EEXIST != errno) {
+				return -1;
+			}
+
+			fd = ::open (open_path.c_str (), flags & ~O_CREAT, mask);
+			if (0 <= fd) {
+				return fd;
+			}
+			if (ENOENT != errno) {
+				return -1;
+			}
+
+			#ifndef OS_WIN
+				if (open_path == filename) {
+					std::string resolved;
+					if (true == _resolve_dangling_symlink (filename, resolved)) {
+						open_path = std::move (resolved);
+						creation_path = open_path;
+					}
+				}
+			#endif // OS_WIN
+		}
+
+		errno = EAGAIN;
+		return -1;
+	}
+
+	static void _unlink_matching_path_noexcept (const std::string &filename, const _FileIdentity &identity) noexcept
+	{
+		if (false == _path_matches_identity (filename, identity)) {
+			return;
+		}
+		(void) ::unlink (filename.c_str ());
+	}
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  Private class methods  //////////////////////////////////////////////////////////////////////////////////////
@@ -45,26 +207,65 @@ namespace shaga {
 			}
 		}
 		catch (...) {
-			close ();
+			try {
+				close (true);
+			}
+			catch (...) { }
 			throw;
 		}
 	}
 
 	ShFile::~ShFile ()
 	{
-		if (true == _unlink_on_destruct) {
-			try {
-				unlink ();
-			}
-			catch (...) { /* Ignore */ }
+		const bool unlink_after_close {(true == _unlink_on_destruct) && (true == _opened_path_identity_valid)};
+		try {
+			const bool suppress_publication {(0 < std::uncaught_exceptions ()) || (true == unlink_after_close)};
+			close (suppress_publication);
 		}
-		else {
-			close ();
+		catch (...) { /* Destructors must not throw. */ }
+
+		if (true == unlink_after_close) {
+			unlink_opened_path_noexcept ();
 		}
+	}
+
+	void ShFile::mark_publication_failed (void) noexcept
+	{
+		_publication_failed = true;
+	}
+
+	void ShFile::set_publication_mask (const mode_t mask) noexcept
+	{
+		_mask = mask;
+	}
+
+	void ShFile::unlink_opened_path_noexcept (void) noexcept
+	{
+		if ((false == _opened_path_identity_valid) || (true == _filename.empty ())) {
+			return;
+		}
+
+		const _FileIdentity identity {_opened_path_device, _opened_path_inode, true};
+		if (false == _path_matches_identity (_filename, identity)) {
+			return;
+		}
+
+		if (nullptr != _callback) {
+			try { (void) _callback (*this, CallbackAction::UNLINK); } catch (...) { }
+		}
+		(void) ::unlink (_filename.c_str ());
 	}
 
 	void ShFile::set_unlink_on_destruct (const bool enable)
 	{
+		if ((true == enable) && (false == _opened_path_identity_valid) && (0 <= _fd)) {
+			const _FileIdentity identity {_get_fd_identity (_fd)};
+			if (true == identity.valid) {
+				_opened_path_device = identity.device;
+				_opened_path_inode = identity.inode;
+				_opened_path_identity_valid = true;
+			}
+		}
 		_unlink_on_destruct = enable;
 	}
 
@@ -87,6 +288,7 @@ namespace shaga {
 		if (_filename.empty () == true) {
 			cThrow ("Filename is not set"sv);
 		}
+		_opened_path_identity_valid = false;
 
 #ifdef O_BINARY
 		int flags {O_BINARY};
@@ -102,11 +304,11 @@ namespace shaga {
 			flags |= O_RDWR | O_CREAT;
 		}
 		else if (_mode & mREAD) {
-#ifndef OS_WIN
+#if defined(O_NOATIME) && !defined(OS_WIN)
 			flags |= O_RDONLY | O_NOATIME;
 #else
 			flags |= O_RDONLY;
-#endif // OS_WIN
+#endif // defined(O_NOATIME) && !defined(OS_WIN)
 		}
 		else if (_mode & mWRITE) {
 			flags |= O_WRONLY | O_CREAT;
@@ -150,55 +352,118 @@ namespace shaga {
 			cThrow ("Flags mNOCREAT and mEXCL cannot be used together"sv);
 		}
 
-		const bool file_existed_before = FS::is_file (_filename);
-
-		if ((nullptr != _callback) && (_mode & mWRITE) != 0 && (_mode & mEXCL) == 0 && (_mode & mAPPEND) == 0) {
-			if (true == file_existed_before && _callback (*this, CallbackAction::OVERWRITE) == false) {
+		const bool overwrite_callback_needed {(nullptr != _callback) && (0 != (_mode & mWRITE)) && (0 == (_mode & mEXCL)) && (0 == (_mode & mAPPEND))};
+		bool overwrite_approved {false};
+		if (true == overwrite_callback_needed) {
+			struct stat existing_stat {};
+			const bool regular_file_existed {(0 == ::stat (_filename.c_str (), &existing_stat)) && (true == S_ISREG (existing_stat.st_mode))};
+			if ((true == regular_file_existed) && (false == _callback (*this, CallbackAction::OVERWRITE))) {
 				cThrow ("Error opening file '{}': File already exists and overwriting is not allowed"sv, _filename);
 			}
+			overwrite_approved = regular_file_existed;
 		}
 
-		_fd = ::open (_filename.c_str (), flags, _mask);
-		if (_fd < 0) {
+		bool file_created {false};
+		std::string creation_path;
+		const bool delayed_truncate {(true == overwrite_callback_needed) && (0 != (flags & O_TRUNC))};
+		const int open_flags {(true == delayed_truncate) ? (flags & ~O_TRUNC) : flags};
+		int fd {_open_with_creation_tracking (_filename, open_flags, _mask, file_created, creation_path)};
+
+#if defined(O_NOATIME) && !defined(OS_WIN)
+		if ((0 > fd) && (EPERM == errno) && (0 != (_mode & mREAD)) && (0 == (_mode & mWRITE))) {
+			fd = _open_with_creation_tracking (_filename, open_flags & ~O_NOATIME, _mask, file_created, creation_path);
+		}
+#endif
+		if (0 > fd) {
 			cThrow ("Error opening file '{}': {}"sv, _filename, strerror (errno));
 		}
 
-		if ((_mode & mWRITE) != 0 && false == file_existed_before) {
-			#ifdef OS_WIN
-				if (::_chmod (_filename.c_str (), _mask) != 0) {
-					::close (_fd);
-					_fd = -1;
-					cThrow ("Unable to set file mode for '{}': {}"sv, _filename, strerror (errno));
-				}
-			#else
-				if (::fchmod (_fd, _mask) != 0) {
-					::close (_fd);
-					_fd = -1;
-					cThrow ("Unable to set file mode for '{}': {}"sv, _filename, strerror (errno));
-				}
-			#endif // OS_WIN
+		_FileIdentity opened_identity {};
+		if ((0 != (_mode & mWRITE)) || (true == _unlink_on_destruct)) {
+			opened_identity = _get_fd_identity (fd);
 		}
+		try {
+			if ((0 != (_mode & mWRITE)) && (true == file_created)) {
+				#ifdef OS_WIN
+					if (0 != ::_chmod (creation_path.c_str (), _mask)) {
+						cThrow ("Unable to set file mode for '{}': {}"sv, _filename, strerror (errno));
+					}
+				#else
+					if (0 != ::fchmod (fd, _mask)) {
+						cThrow ("Unable to set file mode for '{}': {}"sv, _filename, strerror (errno));
+					}
+				#endif // OS_WIN
+			}
 
-		if (_mode & mAPPEND) {
-			seek (0, SEEK::END);
-			P::debug_print ("ShFile {}: APPEND"sv, _filename);
-		}
-		else {
-			P::debug_print ("ShFile {}: OPEN {}"sv, _filename, (_mode & mWRITE) ? "READ-WRITE"sv : "READ-ONLY"sv);
-		}
+			if ((true == overwrite_callback_needed) && (false == overwrite_approved) && (false == file_created)) {
+				struct stat opened_stat {};
+				if ((0 == ::fstat (fd, &opened_stat)) && (true == S_ISREG (opened_stat.st_mode))) {
+					if (false == _callback (*this, CallbackAction::OVERWRITE)) {
+						cThrow ("Error opening file '{}': File already exists and overwriting is not allowed"sv, _filename);
+					}
+					overwrite_approved = true;
+				}
+			}
 
-		if (nullptr != _callback) {
-			_callback (*this, CallbackAction::OPEN);
+			if ((true == delayed_truncate) && (false == file_created)) {
+				struct stat opened_stat {};
+				if (0 != ::fstat (fd, &opened_stat)) {
+					cThrow ("Error inspecting file '{}': {}"sv, _filename, strerror (errno));
+				}
+				if (true == S_ISREG (opened_stat.st_mode)) {
+					#ifdef OS_WIN
+						if (0 != ::_chsize_s (fd, 0)) {
+							cThrow ("Error truncating file '{}': {}"sv, _filename, strerror (errno));
+						}
+					#else
+						if (0 != ::ftruncate (fd, 0)) {
+							cThrow ("Error truncating file '{}': {}"sv, _filename, strerror (errno));
+						}
+					#endif // OS_WIN
+				}
+			}
+
+			if ((0 != (_mode & mWRITE)) || (true == _unlink_on_destruct)) {
+				_opened_path_device = opened_identity.device;
+				_opened_path_inode = opened_identity.inode;
+				_opened_path_identity_valid = opened_identity.valid;
+			}
+			_publication_failed = false;
+			_fd = fd;
+
+			if (_mode & mAPPEND) {
+				seek (0, SEEK::END);
+				P::debug_print ("ShFile {}: APPEND"sv, _filename);
+			}
+			else {
+				P::debug_print ("ShFile {}: OPEN {}"sv, _filename, (_mode & mWRITE) ? "READ-WRITE"sv : "READ-ONLY"sv);
+			}
+
+			if (nullptr != _callback) {
+				_callback (*this, CallbackAction::OPEN);
+			}
+		}
+		catch (...) {
+			_fd = -1;
+			_opened_path_identity_valid = false;
+			_lock_owned = false;
+			(void) ::close (fd);
+			if (true == file_created) {
+				_unlink_matching_path_noexcept (creation_path, opened_identity);
+			}
+			throw;
 		}
 	}
 
-	void ShFile::close (const bool ignore_rename_on_close) noexcept
+	void ShFile::close (const bool ignore_rename_on_close)
 	{
+		const bool unlink_on_failure {_unlink_on_destruct};
 		/* Disarm destruct */
 		_unlink_on_destruct = false;
 		_lock_owned = false;
 		if (_fd >= 0) {
 			const int fd = _fd;
+			const std::string opened_filename {_filename};
 			try {
 				P::debug_print ("ShFile {}: CLOSE"sv, _filename);
 				if (nullptr != _callback) {
@@ -207,25 +472,68 @@ namespace shaga {
 			}
 			catch (...) { /* A notification must not prevent descriptor cleanup. */ }
 
-			::close (fd);
+
+			const bool publish {(false == ignore_rename_on_close) && (true == has_rename_on_close ())};
+			int mode_error {0};
+			if ((true == publish) && (false == _publication_failed)) {
+				#ifdef OS_WIN
+					if (0 != ::_chmod (opened_filename.c_str (), _mask)) {
+						mode_error = errno;
+					}
+				#else
+					if (0 != ::fchmod (fd, _mask)) {
+						mode_error = errno;
+					}
+				#endif // OS_WIN
+				if (0 != mode_error) {
+					_publication_failed = true;
+				}
+			}
+
+			const int close_ret {::close (fd)};
+			const int close_error {(0 == close_ret) ? 0 : errno};
 			_fd = -1;
 
-			if (false == ignore_rename_on_close && has_rename_on_close () == true) {
-				try {
-					const int ret = ::rename (_filename.c_str (), _rename_on_close_filename.c_str ());
-					if (ret < 0) {
+			if (0 != mode_error) {
+				_unlink_on_destruct = unlink_on_failure;
+				cThrow ("Unable to set file mode for '{}': {}"sv, opened_filename, strerror (mode_error));
+			}
+			if (0 != close_error) {
+				_publication_failed = true;
+				_unlink_on_destruct = unlink_on_failure;
+				cThrow ("Error closing file '{}': {}"sv, opened_filename, strerror (close_error));
+			}
+			if ((true == publish) && (true == _publication_failed)) {
+				_unlink_on_destruct = unlink_on_failure;
+				cThrow ("Refusing to publish failed temporary file '{}'"sv, opened_filename);
+			}
+
+			if (true == publish) {
+				const std::string publication_filename {_rename_on_close_filename};
+				#ifdef OS_WIN
+					const BOOL renamed {::MoveFileExA (opened_filename.c_str (), publication_filename.c_str (), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)};
+					if (FALSE == renamed) {
+						const DWORD rename_error {::GetLastError ()};
 						if (nullptr != _callback) {
-							_callback (*this, CallbackAction::RENAME_FAIL);
+							try { (void) _callback (*this, CallbackAction::RENAME_FAIL); } catch (...) { }
 						}
+						_unlink_on_destruct = unlink_on_failure;
+						cThrow ("Unable to publish '{}' as '{}': Windows error {}"sv, opened_filename, publication_filename, static_cast<uint64_t> (rename_error));
 					}
-					else {
-						::chmod (_rename_on_close_filename.c_str (), _mask);
+				#else
+					if (0 != ::rename (opened_filename.c_str (), publication_filename.c_str ())) {
+						const int rename_error {errno};
 						if (nullptr != _callback) {
-							_callback (*this, CallbackAction::RENAME);
+							try { (void) _callback (*this, CallbackAction::RENAME_FAIL); } catch (...) { }
 						}
+						_unlink_on_destruct = unlink_on_failure;
+						cThrow ("Unable to publish '{}' as '{}': {}"sv, opened_filename, publication_filename, strerror (rename_error));
 					}
+				#endif // OS_WIN
+
+				if (nullptr != _callback) {
+					try { (void) _callback (*this, CallbackAction::RENAME); } catch (...) { }
 				}
-				catch (...) { /* close() is non-throwing by contract. */ }
 			}
 		}
 	}
@@ -235,11 +543,13 @@ namespace shaga {
 #ifndef OS_WIN
 		if (true == also_metadata) {
 			if (::fsync (_fd) == -1) {
+				_publication_failed = true;
 				cThrow ("Sync error in file '{}': {}"sv, _filename, strerror (errno));
 			}
 		}
 		else {
 			if (::fdatasync (_fd) == -1) {
+				_publication_failed = true;
 				cThrow ("Sync error in file '{}': {}"sv, _filename, strerror (errno));
 			}
 		}
@@ -263,9 +573,11 @@ namespace shaga {
 				if (errno == EINTR) {
 					continue;
 				}
+				_publication_failed = true;
 				cThrow ("Error writing to file '{}': {}"sv, _filename, strerror (errno));
 			}
 			if (ret == 0) {
+				_publication_failed = true;
 				cThrow ("Error writing to file '{}': Not all bytes written"sv, _filename);
 			}
 
@@ -294,9 +606,11 @@ namespace shaga {
 				if (errno == EINTR) {
 					continue;
 				}
+				_publication_failed = true;
 				cThrow ("Error writing to file '{}': {}"sv, _filename, strerror (errno));
 			}
 			if (ret == 0) {
+				_publication_failed = true;
 				cThrow ("Error writing to file '{}': Not all bytes were written"sv, _filename);
 			}
 
@@ -443,24 +757,33 @@ namespace shaga {
 
 	void ShFile::dump_in_c_format (const std::string_view varname, const size_t len, DumpCFormatElementCallback callback, const size_t per_line, const bool add_len)
 	{
-		if (true == add_len) {
-			print ("{}[{}] = {{"sv, varname, len);
-		}
-		else {
-			print ("{} = {{"sv, varname);
-		}
-
-		for (size_t pos = 0; pos < len; ++pos) {
-			if ((pos % per_line) == 0) {
-				write ("\n\t"sv);
+		try {
+			if (0 == per_line) {
+				cThrow ("C-format elements per line must be greater than zero"sv);
+			}
+			if (true == add_len) {
+				print ("{}[{}] = {{"sv, varname, len);
 			}
 			else {
-				write (' ');
+				print ("{} = {{"sv, varname);
 			}
-			write (callback (pos));
-			write (',');
+
+			for (size_t pos = 0; (pos < len); ++pos) {
+				if (0 == (pos % per_line)) {
+					write ("\n\t"sv);
+				}
+				else {
+					write (' ');
+				}
+				write (callback (pos));
+				write (',');
+			}
+			write ("\n};\n"sv);
 		}
-		write ("\n};\n"sv);
+		catch (...) {
+			mark_publication_failed ();
+			throw;
+		}
 	}
 
 	void ShFile::dump_in_c_format (const std::string_view varname, const void *const data, const size_t len, const size_t per_line, const bool add_len)
@@ -479,11 +802,17 @@ namespace shaga {
 
 	void ShFile::dump_json (const nlohmann::json &data, const bool pretty)
 	{
-		if (true == pretty) {
-			write (data.dump (1, '\t'));
+		try {
+			if (true == pretty) {
+				write (data.dump (1, '\t'));
+			}
+			else {
+				write (data.dump ());
+			}
 		}
-		else {
-			write (data.dump ());
+		catch (...) {
+			mark_publication_failed ();
+			throw;
 		}
 	}
 
@@ -567,6 +896,9 @@ namespace shaga {
 	{
 		if (is_opened () == true) {
 			cThrow ("File is already opened"sv);
+		}
+		if (0 != _filename.compare (filename)) {
+			_opened_path_identity_valid = false;
 		}
 		_filename.assign (filename);
 	}
@@ -791,8 +1123,6 @@ namespace shaga {
 
 		const std::string_view target_filename = ((is_opened () == false) && (has_rename_on_close () == true)) ? std::string_view (_rename_on_close_filename) : std::string_view (_filename);
 		const std::string target_filename_str (target_filename);
-		const bool file_existed_before = FS::is_file (target_filename);
-
 		int flags {O_WRONLY | O_CREAT};
 #ifdef O_NONBLOCK
 		flags |= O_NONBLOCK;
@@ -801,21 +1131,32 @@ namespace shaga {
 		flags |= O_NOCTTY;
 #endif // O_NOCTTY
 
-		int fd = ::open (target_filename_str.c_str (), flags, _mask);
+		bool file_created {false};
+		std::string creation_path;
+		const int fd {_open_with_creation_tracking (target_filename_str, flags, _mask, file_created, creation_path)};
 		if (fd < 0) {
 			cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (errno));
 		}
 
-		if (false == file_existed_before) {
+		const _FileIdentity opened_identity {_get_fd_identity (fd)};
+		if (true == file_created) {
 			#ifdef OS_WIN
 				if (::_chmod (target_filename_str.c_str (), _mask) != 0) {
+					const int mode_error {errno};
 					::close (fd);
-					cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (errno));
+					if (true == opened_identity.valid) {
+						_unlink_matching_path_noexcept (creation_path, opened_identity);
+					}
+					cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (mode_error));
 				}
 			#else
 				if (::fchmod (fd, _mask) != 0) {
+					const int mode_error {errno};
 					::close (fd);
-					cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (errno));
+					if (true == opened_identity.valid) {
+						_unlink_matching_path_noexcept (creation_path, opened_identity);
+					}
+					cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (mode_error));
 				}
 			#endif // OS_WIN
 		}
@@ -823,12 +1164,22 @@ namespace shaga {
 #ifndef OS_WIN
 		const int ret = ::futimens (fd, nullptr);
 		if (ret < 0) {
+			const int time_error {errno};
 			::close (fd);
-			cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (errno));
+			if ((true == file_created) && (true == opened_identity.valid)) {
+				_unlink_matching_path_noexcept (creation_path, opened_identity);
+			}
+			cThrow ("Touch failed for '{}': {}"sv, target_filename, strerror (time_error));
 		}
 #endif // OS_WIN
 
-		::close (fd);
+		if (0 != ::close (fd)) {
+			const int close_error {errno};
+			if ((true == file_created) && (true == opened_identity.valid)) {
+				_unlink_matching_path_noexcept (creation_path, opened_identity);
+			}
+			cThrow ("Touch close failed for '{}': {}"sv, target_filename, strerror (close_error));
+		}
 	}
 
 	void ShFile::set_file_times (const time_t atime, const time_t mtime)

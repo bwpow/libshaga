@@ -40,8 +40,6 @@ namespace shaga {
 			int _mask;
 			int _max_mask;
 
-			std::string get_byte_mask (const int mask, const size_t offset) const;
-
 			void test (void) const;
 			bool init_ipv4 (const std::string &buf, const uint16_t port);
 			bool init_ipv6 (const std::string &buf, const uint16_t port);

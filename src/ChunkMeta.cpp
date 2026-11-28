@@ -424,19 +424,17 @@ namespace shaga {
 		}
 	}
 
-#define get_uint_helper(type,sze) \
-	const auto val = get_value (key); \
-	if (val.size () < sze) { \
+#define get_uint_helper(result_type,bits) \
+	const auto val {get_value (key)}; \
+	if (val.size () < ((bits) / 8)) { \
 		return default_value; \
 	} \
-	else { \
-		return BIN::type (val.data ()); \
-	}
+	return static_cast<result_type> (BIN::_to_uint##bits (val.data ()));
 
 	bool ChunkMeta::get_bool (const std::string_view key, const bool default_value) const
 	{
 		auto fn = [this, &key, default_value]() -> uint8_t {
-			get_uint_helper (_to_uint8, 1)
+			get_uint_helper (uint8_t, 8)
 		};
 
 		return (0 != fn ());
@@ -445,7 +443,7 @@ namespace shaga {
 	bool ChunkMeta::get_bool (const uint16_t key, const bool default_value) const noexcept
 	{
 		auto fn = [this, &key, default_value]() -> uint8_t {
-			get_uint_helper (_to_uint8, 1)
+			get_uint_helper (uint8_t, 8)
 		};
 
 		return (0 != fn ());
@@ -453,92 +451,92 @@ namespace shaga {
 
 	uint8_t ChunkMeta::get_uint8 (const std::string_view key, const uint8_t default_value) const
 	{
-		get_uint_helper (_to_uint8, 1)
+		get_uint_helper (uint8_t, 8)
 	}
 
 	uint8_t ChunkMeta::get_uint8 (const uint16_t key, const uint8_t default_value) const noexcept
 	{
-		get_uint_helper (_to_uint8, 1)
+		get_uint_helper (uint8_t, 8)
 	}
 
 	int8_t ChunkMeta::get_int8 (const std::string_view key, const int8_t default_value) const
 	{
-		get_uint_helper (to_int8, 1)
+		get_uint_helper (int8_t, 8)
 	}
 
 	int8_t ChunkMeta::get_int8 (const uint16_t key, const int8_t default_value) const noexcept
 	{
-		get_uint_helper (to_int8, 1)
+		get_uint_helper (int8_t, 8)
 	}
 
 	uint16_t ChunkMeta::get_uint16 (const std::string_view key, const uint16_t default_value) const
 	{
-		get_uint_helper (_to_uint16, 2)
+		get_uint_helper (uint16_t, 16)
 	}
 
 	uint16_t ChunkMeta::get_uint16 (const uint16_t key, const uint16_t default_value) const noexcept
 	{
-		get_uint_helper (_to_uint16, 2)
+		get_uint_helper (uint16_t, 16)
 	}
 
 	int16_t ChunkMeta::get_int16 (const std::string_view key, const int16_t default_value) const
 	{
-		get_uint_helper (to_int16, 2)
+		get_uint_helper (int16_t, 16)
 	}
 
 	int16_t ChunkMeta::get_int16 (const uint16_t key, const int16_t default_value) const noexcept
 	{
-		get_uint_helper (to_int16, 2)
+		get_uint_helper (int16_t, 16)
 	}
 
 	uint32_t ChunkMeta::get_uint24 (const std::string_view key, const uint32_t default_value) const
 	{
-		get_uint_helper (to_uint24, 3)
+		get_uint_helper (uint32_t, 24)
 	}
 
 	uint32_t ChunkMeta::get_uint24 (const uint16_t key, const uint32_t default_value) const noexcept
 	{
-		get_uint_helper (to_uint24, 3)
+		get_uint_helper (uint32_t, 24)
 	}
 
 	uint32_t ChunkMeta::get_uint32 (const std::string_view key, const uint32_t default_value) const
 	{
-		get_uint_helper (_to_uint32, 4)
+		get_uint_helper (uint32_t, 32)
 	}
 
 	uint32_t ChunkMeta::get_uint32 (const uint16_t key, const uint32_t default_value) const noexcept
 	{
-		get_uint_helper (_to_uint32, 4)
+		get_uint_helper (uint32_t, 32)
 	}
 
 	int32_t ChunkMeta::get_int32 (const std::string_view key, const int32_t default_value) const
 	{
-		get_uint_helper (to_int32, 4)
+		get_uint_helper (int32_t, 32)
 	}
 
 	int32_t ChunkMeta::get_int32 (const uint16_t key, const int32_t default_value) const noexcept
 	{
-		get_uint_helper (to_int32, 4)
+		get_uint_helper (int32_t, 32)
 	}
 
 	uint64_t ChunkMeta::get_uint64 (const std::string_view key, const uint64_t default_value) const
 	{
-		get_uint_helper (_to_uint64, 8)
+		get_uint_helper (uint64_t, 64)
 	}
 
 	uint64_t ChunkMeta::get_uint64 (const uint16_t key, const uint64_t default_value) const noexcept
 	{
-		get_uint_helper (_to_uint64, 8)
+		get_uint_helper (uint64_t, 64)
 	}
 
 	int64_t ChunkMeta::get_int64 (const std::string_view key, const int64_t default_value) const
 	{
-		get_uint_helper (to_int64, 8)
+		get_uint_helper (int64_t, 64)
 	}
 
 	int64_t ChunkMeta::get_int64 (const uint16_t key, const int64_t default_value) const noexcept
 	{
-		get_uint_helper (to_int64, 8)
+		get_uint_helper (int64_t, 64)
 	}
 
 	std::optional<bool> ChunkMeta::get_bool_optional (const std::string_view key) const noexcept
@@ -554,7 +552,7 @@ namespace shaga {
 	std::optional<bool> ChunkMeta::get_bool_optional (const uint16_t key) const noexcept
 	{
 		const auto val = get_value (key);
-		if (val.size () < 1) {
+		if (1 > val.size ()) {
 			return std::nullopt;
 		}
 
@@ -575,7 +573,7 @@ namespace shaga {
 
 	std::optional<uint8_t> ChunkMeta::get_uint8_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (_to_uint8, 1)
+		get_uint_helper (uint8_t, 8)
 	}
 
 	std::optional<int8_t> ChunkMeta::get_int8_optional (const std::string_view key) const noexcept
@@ -590,7 +588,7 @@ namespace shaga {
 
 	std::optional<int8_t> ChunkMeta::get_int8_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (to_int8, 1)
+		get_uint_helper (int8_t, 8)
 	}
 
 	std::optional<uint16_t> ChunkMeta::get_uint16_optional (const std::string_view key) const noexcept
@@ -605,7 +603,7 @@ namespace shaga {
 
 	std::optional<uint16_t> ChunkMeta::get_uint16_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (_to_uint16, 2)
+		get_uint_helper (uint16_t, 16)
 	}
 
 	std::optional<int16_t> ChunkMeta::get_int16_optional (const std::string_view key) const noexcept
@@ -620,7 +618,7 @@ namespace shaga {
 
 	std::optional<int16_t> ChunkMeta::get_int16_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (to_int16, 2)
+		get_uint_helper (int16_t, 16)
 	}
 
 	std::optional<uint32_t> ChunkMeta::get_uint24_optional (const std::string_view key) const noexcept
@@ -635,7 +633,7 @@ namespace shaga {
 
 	std::optional<uint32_t> ChunkMeta::get_uint24_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (to_uint24, 3)
+		get_uint_helper (uint32_t, 24)
 	}
 
 	std::optional<uint32_t> ChunkMeta::get_uint32_optional (const std::string_view key) const noexcept
@@ -650,7 +648,7 @@ namespace shaga {
 
 	std::optional<uint32_t> ChunkMeta::get_uint32_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (_to_uint32, 4)
+		get_uint_helper (uint32_t, 32)
 	}
 
 	std::optional<int32_t> ChunkMeta::get_int32_optional (const std::string_view key) const noexcept
@@ -665,7 +663,7 @@ namespace shaga {
 
 	std::optional<int32_t> ChunkMeta::get_int32_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (to_int32, 4)
+		get_uint_helper (int32_t, 32)
 	}
 
 	std::optional<uint64_t> ChunkMeta::get_uint64_optional (const std::string_view key) const noexcept
@@ -680,7 +678,7 @@ namespace shaga {
 
 	std::optional<uint64_t> ChunkMeta::get_uint64_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (_to_uint64, 8)
+		get_uint_helper (uint64_t, 64)
 	}
 
 	std::optional<int64_t> ChunkMeta::get_int64_optional (const std::string_view key) const noexcept
@@ -695,7 +693,7 @@ namespace shaga {
 
 	std::optional<int64_t> ChunkMeta::get_int64_optional (const uint16_t key) const noexcept
 	{
-		get_uint_helper (to_int64, 8)
+		get_uint_helper (int64_t, 64)
 	}
 
 #undef default_value

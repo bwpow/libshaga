@@ -7,9 +7,134 @@ All rights reserved.
 *******************************************************************************/
 #include "shaga/common.h"
 
-#include <unistd.h>
+#ifdef OS_WIN
+	#include <process.h>
+#else
+	#include <unistd.h>
+#endif // OS_WIN
+
+#ifdef OS_LINUX
+	#include <sys/xattr.h>
+#endif // OS_LINUX
 
 namespace shaga {
+	#ifdef OS_LINUX
+	enum class _PosixAclState {
+		UNSUPPORTED,
+		ABSENT,
+		PRESENT,
+	};
+
+	struct _PosixAcl {
+		_PosixAclState state {_PosixAclState::UNSUPPORTED};
+		std::string value {};
+	};
+
+	static _PosixAcl _read_posix_access_acl (const std::string &filename)
+	{
+		_PosixAcl acl {};
+		for (size_t attempt {0}; (attempt < 4); ++attempt) {
+			errno = 0;
+			const ssize_t size {::getxattr (filename.c_str (), "system.posix_acl_access", nullptr, 0)};
+			if (0 > size) {
+				if (ENODATA == errno) {
+					acl.state = _PosixAclState::ABSENT;
+					return acl;
+				}
+				if (ENOTSUP == errno) {
+					return acl;
+				}
+				#if EOPNOTSUPP != ENOTSUP
+					if (EOPNOTSUPP == errno) {
+						return acl;
+					}
+				#endif
+				cThrow ("Unable to inspect access ACL for '{}': {}"sv, filename, strerror (errno));
+			}
+
+			acl.value.assign (static_cast<size_t> (size), '\0');
+			const ssize_t read_size {::getxattr (filename.c_str (), "system.posix_acl_access", acl.value.data (), acl.value.size ())};
+			if (0 <= read_size) {
+				acl.value.resize (static_cast<size_t> (read_size));
+				acl.state = _PosixAclState::PRESENT;
+				return acl;
+			}
+			if (ERANGE != errno) {
+				if (ENODATA == errno) {
+					acl.value.clear ();
+					acl.state = _PosixAclState::ABSENT;
+					return acl;
+				}
+				cThrow ("Unable to read access ACL for '{}': {}"sv, filename, strerror (errno));
+			}
+		}
+		cThrow ("Access ACL for '{}' changed repeatedly while being read"sv, filename);
+	}
+
+	static void _apply_posix_access_acl (const int fd, const std::string &filename, const _PosixAcl &acl)
+	{
+		if (_PosixAclState::PRESENT == acl.state) {
+			if (0 != ::fsetxattr (fd, "system.posix_acl_access", acl.value.data (), acl.value.size (), 0)) {
+				cThrow ("Unable to preserve access ACL for '{}': {}"sv, filename, strerror (errno));
+			}
+		}
+		else if (_PosixAclState::ABSENT == acl.state) {
+			if (0 != ::fremovexattr (fd, "system.posix_acl_access")) {
+				if ((ENODATA == errno) || (ENOTSUP == errno)) {
+					return;
+				}
+				#if EOPNOTSUPP != ENOTSUP
+					if (EOPNOTSUPP == errno) {
+						return;
+					}
+				#endif
+				cThrow ("Unable to remove inherited access ACL for '{}': {}"sv, filename, strerror (errno));
+			}
+		}
+	}
+	#endif // OS_LINUX
+
+	#ifndef OS_WIN
+	static std::string _resolve_ini_destination (const std::string &filename)
+	{
+		std::string current {filename};
+		for (size_t count {0}; (count < 40); ++count) {
+			struct stat st {};
+			if (0 != ::lstat (current.c_str (), &st)) {
+				if (ENOENT == errno) {
+					return current;
+				}
+				cThrow ("Unable to inspect INI destination '{}': {}"sv, current, strerror (errno));
+			}
+			if (false == S_ISLNK (st.st_mode)) {
+				return current;
+			}
+
+			std::array<char, PATH_MAX + 1> link {};
+			const ssize_t length {::readlink (current.c_str (), link.data (), PATH_MAX)};
+			if (0 > length) {
+				cThrow ("Unable to resolve INI destination '{}': {}"sv, current, strerror (errno));
+			}
+			link.at (static_cast<size_t> (length)) = '\0';
+
+			if ('/' == link.front ()) {
+				current.assign (link.data (), static_cast<size_t> (length));
+			}
+			else {
+				const size_t slash {current.find_last_of ('/')};
+				if (std::string::npos == slash) {
+					current.assign (link.data (), static_cast<size_t> (length));
+				}
+				else {
+					current.erase (slash + 1);
+					current.append (link.data (), static_cast<size_t> (length));
+				}
+			}
+		}
+
+		cThrow ("Too many symbolic links in INI destination '{}'"sv, filename);
+	}
+	#endif // OS_WIN
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  INI_KEY  ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -396,52 +521,170 @@ namespace shaga {
 		}
 	}
 
+	void INI::save_to_open_file (ShFile &file) const
+	{
+		std::string active_section {""s};
+		bool lines_written {false};
+
+		for (INI_MAP::const_iterator iter = _map.begin (); (iter != _map.end ()); ++iter) {
+			const INI_KEY &key = iter->first;
+			const COMMON_LIST &v = iter->second;
+
+			if (active_section != key.section) {
+				active_section.assign (key.section);
+
+				if (true == lines_written) {
+					file.write ("\n"sv);
+				}
+
+				file.write ("["sv);
+				file.write (active_section);
+				file.write ("]\n"sv);
+			}
+
+			const bool use_brackets {(true == key.array) || (1 < v.size ())};
+			for (COMMON_LIST::const_iterator vter = v.cbegin (); (vter != v.cend ()); ++vter) {
+				file.print ("{}{}={}\n", key.line, (true == use_brackets) ? "[]"sv : ""sv, (*vter));
+			}
+
+			lines_written = true;
+		}
+	}
+
 	void INI::save_to_file (ShFile &file) const
 	{
 		file.set_mode (ShFile::mWRITE | ShFile::mTRUNC);
 		file.open ();
 
 		try {
-			std::string active_section = ""s;
-			bool lines_written = false;
-
-			for (INI_MAP::const_iterator iter = _map.begin (); iter != _map.end (); ++iter) {
-				const INI_KEY &key = iter->first;
-				const COMMON_LIST &v = iter->second;
-
-				if (active_section != key.section) {
-					active_section.assign (key.section);
-
-					if (true == lines_written) {
-						file.write ("\n"sv);
-					}
-
-					file.write ("["sv);
-					file.write (active_section);
-					file.write ("]\n"sv);
-				}
-
-				const bool use_brackets = key.array || v.size () > 1;
-				for (COMMON_LIST::const_iterator vter = v.cbegin (); vter != v.cend (); ++vter) {
-					file.print ("{}{}={}\n", key.line, use_brackets ? "[]"sv : ""sv, (*vter));
-				}
-
-				lines_written = true;
-			}
-
+			save_to_open_file (file);
 			file.close ();
 		}
 		catch (...) {
-			file.unlink ();
+			try {
+				file.close (true);
+			}
+			catch (...) { }
 			throw;
 		}
 	}
 
 	void INI::save_to_file (const std::string_view fname) const
 	{
+		if (std::string_view::npos != fname.find ('\0')) {
+			cThrow ("INI filename contains an embedded NUL byte"sv);
+		}
+		const std::string requested_target {fname};
+		if (true == requested_target.empty ()) {
+			cThrow ("Filename is not set"sv);
+		}
+
+		#ifdef OS_WIN
+			const std::string target {requested_target};
+		#else
+			const std::string target {_resolve_ini_destination (requested_target)};
+		#endif // OS_WIN
+
+		mode_t mask {ShFile::mask644};
+		struct stat st {};
+		const bool target_exists {0 == ::stat (target.c_str (), &st)};
+		if ((false == target_exists) && (ENOENT != errno)) {
+			cThrow ("Unable to inspect INI destination '{}': {}"sv, target, strerror (errno));
+		}
+
+		if ((true == target_exists) && (false == S_ISREG (st.st_mode))) {
+			ShFile file {requested_target, ShFile::mREAD, ShFile::mask644, false};
+			save_to_file (file);
+			return;
+		}
+
+		if (true == target_exists) {
+			#ifndef OS_WIN
+				if (0 != ::access (target.c_str (), W_OK)) {
+					cThrow ("INI destination '{}' is not writable: {}"sv, target, strerror (errno));
+				}
+			#endif // OS_WIN
+			mask = st.st_mode & 07777;
+		}
+
+		#ifdef OS_LINUX
+			const _PosixAcl target_acl {(true == target_exists) ? _read_posix_access_acl (target) : _PosixAcl {}};
+		#endif // OS_LINUX
+
 		ShFile file;
-		file.set_file_name (fname);
-		save_to_file (file);
+		file.set_mask (ShFile::mask600);
+		const uint64_t unique_seed {get_realtime_usec () ^ static_cast<uint64_t> (reinterpret_cast<uintptr_t> (&file))};
+		#ifdef OS_WIN
+			const size_t final_slash {target.find_last_of ("/\\"sv)};
+			const bool drive_relative {(2 <= target.size ()) && (':' == target.at (1))};
+			const std::string temporary_directory {(std::string::npos != final_slash) ? target.substr (0, final_slash + 1) : ((true == drive_relative) ? target.substr (0, 2) : std::string {})};
+		#else
+			const size_t final_slash {target.find_last_of ('/')};
+			const std::string temporary_directory {(std::string::npos == final_slash) ? std::string {} : target.substr (0, final_slash + 1)};
+		#endif // OS_WIN
+		bool opened {false};
+		for (size_t attempt {0}; (attempt < 128); ++attempt) {
+			#ifdef OS_WIN
+				const uint64_t process_id {static_cast<uint64_t> (::_getpid ())};
+			#else
+				const uint64_t process_id {static_cast<uint64_t> (::getpid ())};
+			#endif // OS_WIN
+			const std::string temporary {fmt::format ("{}.shaga-{:x}-{:x}-{:x}"sv, temporary_directory, process_id, unique_seed, attempt)};
+			file.set_file_name (temporary, ShFile::mBRANDNEW);
+			try {
+				file.open ();
+				opened = true;
+				break;
+			}
+			catch (...) {
+				struct stat temporary_stat {};
+				if (0 != ::stat (temporary.c_str (), &temporary_stat)) {
+					throw;
+				}
+			}
+		}
+		if (false == opened) {
+			cThrow ("Unable to create a unique temporary file for '{}'"sv, target);
+		}
+
+		file.set_unlink_on_destruct (true);
+		file.set_rename_on_close_file_name (target);
+		try {
+			save_to_open_file (file);
+			file.sync (true);
+
+			#ifndef OS_WIN
+				if ((true == target_exists) && (0 != ::fchown (file.get_file_descriptor (), st.st_uid, st.st_gid))) {
+					cThrow ("Unable to preserve ownership for '{}': {}"sv, target, strerror (errno));
+				}
+			#endif // OS_WIN
+
+			#ifdef OS_LINUX
+				if (true == target_exists) {
+					_apply_posix_access_acl (file.get_file_descriptor (), target, target_acl);
+				}
+			#endif // OS_LINUX
+
+			struct stat current {};
+			bool publication_allowed {true};
+			if (true == target_exists) {
+				publication_allowed = ((0 == ::stat (target.c_str (), &current)) && (true == S_ISREG (current.st_mode)) && (current.st_dev == st.st_dev) && (current.st_ino == st.st_ino));
+			}
+			else {
+				errno = 0;
+				publication_allowed = ((0 != ::stat (target.c_str (), &current)) && (ENOENT == errno));
+			}
+			if (false == publication_allowed) {
+				cThrow ("INI destination '{}' changed while it was being saved"sv, target);
+			}
+
+			file.set_publication_mask (mask);
+			file.close ();
+		}
+		catch (...) {
+			file.set_unlink_on_destruct (true);
+			throw;
+		}
 	}
 
 	void INI::load_buffer (const std::string_view buf, const bool append, const bool allow_include, const bool ignore_broken_lines)

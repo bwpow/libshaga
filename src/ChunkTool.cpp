@@ -202,9 +202,11 @@ namespace shaga {
 		return x = convert<Chunk::TrustLevel>(+x + 1);
 	}
 
-	Chunk::TrustLevel operator++ (Chunk::TrustLevel &x, int r)
+	Chunk::TrustLevel operator++ (Chunk::TrustLevel &x, int)
 	{
-		return x = convert<Chunk::TrustLevel>(+x + r);
+		const Chunk::TrustLevel previous {x};
+		x = convert<Chunk::TrustLevel>(+x + 1);
+		return previous;
 	}
 
 	Chunk::TrustLevel operator* (Chunk::TrustLevel c)

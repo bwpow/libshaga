@@ -45,6 +45,7 @@ namespace shaga {
 
 			void parse_buffer (INI_MAP &ini_map, const std::string_view buf, const bool allow_include);
 			void parse_buffer (const std::string_view buf, const bool allow_include);
+			void save_to_open_file (ShFile &file) const;
 
 			SHAGA_STRV std::optional<std::string_view> get_last_value (const INI_MAP &m, const INI_KEY &key) const noexcept;
 

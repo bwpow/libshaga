@@ -226,3 +226,11 @@ TEST (ChunkTool, MaxSizeHandling)
 	EXPECT_TRUE(bin1.size() < bin2.size());
 	EXPECT_TRUE(bin2.size() <= bin3.size());
 }
+
+TEST (ChunkTool, TrustLevelPostfixIncrementReturnsPreviousValue)
+{
+	Chunk::TrustLevel level {Chunk::TrustLevel::INTERNAL};
+	const Chunk::TrustLevel previous {level++};
+	EXPECT_EQ (Chunk::TrustLevel::INTERNAL, previous);
+	EXPECT_EQ (Chunk::TrustLevel::TRUSTED, level);
+}

@@ -240,6 +240,7 @@ namespace shaga::STR {
 	std::string format_date (const time_t theTime, const bool local, const std::string_view separatorstr = DASH);
 	std::string format_date (const bool local, const std::string_view separatorstr = DASH);
 
+	/* An empty search string is a harmless no-op. */
 	void replace (std::string &str, const std::string_view what, const std::string_view with);
 
 	bool has_suffix (const std::string_view str, const std::string_view suffix) noexcept;
@@ -258,7 +259,7 @@ namespace shaga::STR {
 	void rtrim (T &input, const std::string_view chars = SPACESZERO)
 	{
 		for (auto &instance : input) {
-			ltrim (instance, chars);
+			rtrim (instance, chars);
 		}
 	}
 

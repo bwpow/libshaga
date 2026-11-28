@@ -471,12 +471,8 @@ namespace shaga {
 			if (offset > s.size () || 3 > (s.size () - offset)) {
 				cThrow ("Not enough bytes"sv);
 			}
-			_be_le_data = s.data () + offset;
+			const uint32_t v {BIN::_to_uint24 (s.data () + offset)};
 			offset += 3;
-
-#define SAT(x) static_cast<uint8_t> (_be_le_data[x])
-			const uint32_t v = SAT (0) | (SAT (1) << 8) | (SAT (2) << 16);
-#undef SAT
 
 			return v;
 		}

@@ -24,7 +24,7 @@ namespace shaga {
 
 					~UnlockGuard ()
 					{
-						if (true == _active && nullptr != _file) {
+						if ((true == _active) && (nullptr != _file)) {
 							try {
 								_file->unlock ();
 							}
@@ -46,17 +46,23 @@ namespace shaga {
 					ShFile *_file {nullptr};
 					bool _ignore_rename_on_close {false};
 					bool _active {true};
+					int _uncaught_exceptions {0};
 
 				public:
 					explicit CloseGuard (ShFile &file, const bool ignore_rename_on_close = false) :
 						_file (&file),
-						_ignore_rename_on_close (ignore_rename_on_close)
+						_ignore_rename_on_close (ignore_rename_on_close),
+						_uncaught_exceptions (std::uncaught_exceptions ())
 					{ }
 
 					~CloseGuard ()
 					{
 						if (true == _active && nullptr != _file) {
-							_file->close (_ignore_rename_on_close);
+							try {
+								const bool unwinding {std::uncaught_exceptions () > _uncaught_exceptions};
+								_file->close ((true == _ignore_rename_on_close) || (true == unwinding));
+							}
+							catch (...) { }
 						}
 					}
 
@@ -133,16 +139,26 @@ namespace shaga {
 			static constexpr mode_t mask644 { S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH };
 			static constexpr mode_t mask600 { S_IRUSR | S_IWUSR };
 
-		private:
+	private:
+			friend class INI;
+
 			std::string _filename;
 			uint8_t _mode {mREAD};
 			int _fd {-1};
 			mode_t _mask {mask644};
 			bool _unlink_on_destruct {false};
 			bool _lock_owned {false};
+			bool _publication_failed {false};
+			bool _opened_path_identity_valid {false};
+			uint64_t _opened_path_device {0};
+			uint64_t _opened_path_inode {0};
 			std::string _rename_on_close_filename;
 
 			ShFileCallback _callback {nullptr};
+
+			void mark_publication_failed (void) noexcept;
+			void set_publication_mask (const mode_t mask) noexcept;
+			void unlink_opened_path_noexcept (void) noexcept;
 
 		public:
 			ShFile (const std::string_view filename, const uint8_t mode = mREAD, const mode_t mask = mask644, const bool do_open = true);
@@ -190,7 +206,7 @@ namespace shaga {
 			void unset_callback (void);
 
 			void open (void);
-			void close (const bool ignore_rename_on_close = false) noexcept;
+			void close (const bool ignore_rename_on_close = false);
 			void sync (const bool also_metadata = false);
 
 			/* Write substr of string_view */
@@ -212,13 +228,25 @@ namespace shaga {
 			template <typename... Args>
 			void print (const std::string_view format, const Args & ... args)
 			{
-				write (fmt::format (format, args...));
+				try {
+					write (fmt::format (format, args...));
+				}
+				catch (...) {
+					mark_publication_failed ();
+					throw;
+				}
 			}
 
 			template <typename... Args>
 			void format (const std::string_view format, const Args & ... args)
 			{
-				write (fmt::format (format, args...));
+				try {
+					write (fmt::format (format, args...));
+				}
+				catch (...) {
+					mark_publication_failed ();
+					throw;
+				}
 			}
 
 			bool read (std::string &data, const size_t len, const bool thr_eof = true);

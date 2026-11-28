@@ -22,7 +22,11 @@ namespace shaga::P {
 	static bool _use_gmtime {false};
 
 	static bool _check_size {false};
-	static volatile bool _soft_limit_reached {false};
+	#ifdef SHAGA_THREADING
+	static std::atomic<bool> _soft_limit_reached {false};
+	#else
+	static bool _soft_limit_reached {false};
+	#endif // SHAGA_THREADING
 	static off64_t _limit_soft {0};
 	static off64_t _limit_hard {0};
 
@@ -31,10 +35,34 @@ namespace shaga::P {
 		static std::mutex _p_cache_mutex;
 	#endif // SHAGA_THREADING
 
-	static volatile bool _disabled_permanently {false};
-	static volatile bool _disabled_temporarily {false};
-	static volatile bool _enabled {false};
-	static volatile bool _debug_enabled {false};
+	#ifdef SHAGA_THREADING
+	static std::atomic<bool> _disabled_permanently {false};
+	static std::atomic<bool> _enabled {false};
+	static std::atomic<bool> _debug_enabled {false};
+	static thread_local bool _logging_recursion {false};
+	#else
+	static bool _disabled_permanently {false};
+	static bool _enabled {false};
+	static bool _debug_enabled {false};
+	static bool _logging_recursion {false};
+	#endif // SHAGA_THREADING
+
+	class LoggingRecursionGuard {
+		private:
+			bool _previous {false};
+
+		public:
+			LoggingRecursionGuard () :
+				_previous (_logging_recursion)
+			{
+				_logging_recursion = true;
+			}
+
+			~LoggingRecursionGuard ()
+			{
+				_logging_recursion = _previous;
+			}
+	};
 
 	static COMMON_VECTOR _dir_log;
 	static size_t _dir_log_pos {0};
@@ -53,6 +81,34 @@ namespace shaga::P {
 
 	static ShFile _printf_file;
 	static COMMON_DEQUE _printf_entries;
+
+	static void _write_disabled_stderr (const std::string_view message, const std::string_view prefix) noexcept
+	{
+		::fwrite (prefix.data (), 1, prefix.size (), stderr);
+		::fwrite (message.data (), 1, message.size (), stderr);
+		::fputc ('\n', stderr);
+		::fflush (stderr);
+	}
+
+	class LoggerShutdown {
+		public:
+			~LoggerShutdown ()
+			{
+				LoggingRecursionGuard recursion_guard;
+				#ifdef SHAGA_THREADING
+					std::lock_guard<std::mutex> lock {_print_mutex};
+				#endif // SHAGA_THREADING
+				_disabled_permanently = true;
+				_debug_enabled = false;
+				_enabled = false;
+				try {
+					_printf_file.close (true);
+				}
+				catch (...) { }
+			}
+	};
+
+	static LoggerShutdown _logger_shutdown;
 
 #ifndef OS_WIN
 	static void _syslog_write (const int priority, const std::string_view message) noexcept
@@ -74,7 +130,11 @@ namespace shaga::P {
 
 	static void _p_clear_cache (void)
 	{
-		_printf_file.close ();
+		LoggingRecursionGuard recursion_guard;
+		try {
+			_printf_file.close ();
+		}
+		catch (...) { }
 		_p_cache_rt = UINT64_MAX;
 		_p_cache_theTime = -1;
 		_p_cache_time_sze = 0;
@@ -87,7 +147,7 @@ namespace shaga::P {
 			cThrow ("Logging is not set to output to files"sv);
 		}
 
-		_dir_log_pos = SIZE_MAX;
+		const size_t previous_pos {_dir_log_pos};
 		for (size_t pos = 0; pos < _dir_log.size (); ++pos) {
 			if (FS::is_dir (_dir_log[pos])) {
 				_dir_log_pos = pos;
@@ -95,6 +155,7 @@ namespace shaga::P {
 			}
 		}
 
+		_dir_log_pos = previous_pos;
 		cThrow ("All directories in list are unavailable"sv);
 	}
 
@@ -105,6 +166,7 @@ namespace shaga::P {
 			return;
 		}
 
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -122,6 +184,7 @@ namespace shaga
 {
 	void P::set_dir_log (const std::string_view var)
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -150,6 +213,7 @@ namespace shaga
 
 	void P::set_name_log (const std::string_view var)
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -159,6 +223,7 @@ namespace shaga
 
 	void P::set_app_name (const std::string_view var)
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -170,6 +235,7 @@ namespace shaga
 
 	void P::check_size (const bool enabled) noexcept
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -182,6 +248,7 @@ namespace shaga
 
 	void P::set_max_size_mb (const int soft, const int hard) noexcept
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -200,6 +267,7 @@ namespace shaga
 
 	void P::rescan_available_directories (void)
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -210,22 +278,27 @@ namespace shaga
 
 	void P::set_enabled (const bool enabled)
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
+		if (true == _disabled_permanently) {
+			_enabled = false;
+			return;
+		}
 
-		if (enabled) {
-			if (_dir_log.empty () || _dir_log.front().empty () ||  _name_log.empty () || _app_name.empty ()) {
+		if (true == enabled) {
+			if ((true == _dir_log.empty ()) || (true == _dir_log.front ().empty ()) || (true == _name_log.empty ()) || (true == _app_name.empty ())) {
 				cThrow ("Can't enable P::print, variables are not set."sv);
 			}
 
-			if (STR::icompare (_dir_log.front(), "syslog"sv) == true) {
+			if (true == STR::icompare (_dir_log.front(), "syslog"sv)) {
 				_dir_log_enum = _DirLogEnum::SYSLOG;
 			}
-			else if (STR::icompare (_dir_log.front(), "-"sv) == true || STR::icompare (_dir_log.front(), "stdout"sv) == true) {
+			else if ((true == STR::icompare (_dir_log.front(), "-"sv)) || (true == STR::icompare (_dir_log.front(), "stdout"sv))) {
 				_dir_log_enum = _DirLogEnum::STDOUT;
 			}
-			else if (STR::icompare (_dir_log.front(), "stderr"sv) == true) {
+			else if (true == STR::icompare (_dir_log.front(), "stderr"sv)) {
 				_dir_log_enum = _DirLogEnum::STDERR;
 			}
 			else {
@@ -239,11 +312,16 @@ namespace shaga
 
 	void P::set_copy_to_stdout (const bool enabled) noexcept
 	{
+		LoggingRecursionGuard recursion_guard;
+		#ifdef SHAGA_THREADING
+			std::lock_guard<std::mutex> lock (_print_mutex);
+		#endif // SHAGA_THREADING
 		_also_copy_to_stdout = enabled;
 	}
 
 	void P::show_ms (const bool enabled) noexcept
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -254,6 +332,7 @@ namespace shaga
 
 	void P::use_gmt (const bool enabled) noexcept
 	{
+		LoggingRecursionGuard recursion_guard;
 		#ifdef SHAGA_THREADING
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
@@ -264,7 +343,7 @@ namespace shaga
 
 	bool P::is_enabled (void) noexcept
 	{
-		return (true == _enabled && false == _disabled_temporarily && false == _disabled_permanently);
+		return ((true == _enabled) && (false == _disabled_permanently) && (false == _logging_recursion));
 	}
 
 	P::P_CACHE_TYPE& P::_p_cache_lock (void) noexcept
@@ -288,18 +367,23 @@ namespace shaga
 		if (false == is_enabled ()) {
 			if (true == also_to_stderr) {
 				/* Printing is not yet enabled, but output to stderr is requested */
-				::fwrite (prefix.data (), 1, prefix.size (), stderr);
-				::fwrite (message.data (), 1, message.size (), stderr);
-				::fputc ('\n', stderr);
-				::fflush (stderr);
+				_write_disabled_stderr (message, prefix);
 			}
 			return;
 		}
+		LoggingRecursionGuard recursion_guard;
 
 		#ifdef SHAGA_THREADING
 			// Since we can write logs to non-POSIX filesystems, let's do locking here instead on FS level.
 			std::lock_guard<std::mutex> lock (_print_mutex);
 		#endif // SHAGA_THREADING
+
+		if ((false == _enabled) || (true == _disabled_permanently)) {
+			if (true == also_to_stderr) {
+				_write_disabled_stderr (message, prefix);
+			}
+			return;
+		}
 
 		const uint64_t rt = (true == _printf_ms) ? get_realtime_msec () : 0;
 		const time_t theTime = (rt > 0) ? (rt / 1'000) : get_realtime_sec ();
@@ -401,7 +485,6 @@ namespace shaga
 
 			[[maybe_unused]] bool dumped_message {false};
 
-			_disabled_temporarily = true;
 			try {
 				if (_printf_file.get_file_name () != str_fname) {
 					_printf_file.close ();
@@ -461,7 +544,6 @@ namespace shaga
 #endif // OS_WIN
 				_printf_entries.clear ();
 			}
-			_disabled_temporarily = false;
 		}
 	}
 

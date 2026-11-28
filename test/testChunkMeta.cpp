@@ -124,6 +124,71 @@ TEST (ChunkMeta, get_defaults_optional)
 	EXPECT_EQ (opt.value (), -12);
 }
 
+TEST (ChunkMeta, SizedNumericValuesRejectMissingZeroAndUndersizedInputs)
+{
+	ChunkMeta meta;
+	const uint16_t zero_key {ChunkMeta::key_to_bin ("ZER")};
+	const uint16_t short_key {ChunkMeta::key_to_bin ("SHT")};
+	const uint16_t uint24_key {ChunkMeta::key_to_bin ("UXX")};
+	meta.add_value (zero_key, ""sv);
+	meta.add_value (short_key, BIN::from_uint8 (0xff));
+	meta.add_value (uint24_key, BIN::from_uint24 (0x00a1b2c3));
+
+	EXPECT_EQ (static_cast<int16_t> (-7), meta.get_int16 ("MIS", static_cast<int16_t> (-7)));
+	EXPECT_EQ (static_cast<int16_t> (-8), meta.get_int16 (zero_key, static_cast<int16_t> (-8)));
+	EXPECT_EQ (static_cast<int16_t> (-9), meta.get_int16 ("SHT", static_cast<int16_t> (-9)));
+	EXPECT_FALSE (meta.get_int16_optional ("MIS").has_value ());
+	EXPECT_FALSE (meta.get_int16_optional (zero_key).has_value ());
+	EXPECT_FALSE (meta.get_int16_optional ("SHT").has_value ());
+
+	EXPECT_EQ (0x00112233u, meta.get_uint24 ("MIS", 0x00112233u));
+	EXPECT_EQ (0x00445566u, meta.get_uint24 (zero_key, 0x00445566u));
+	EXPECT_EQ (0x00778899u, meta.get_uint24 ("SHT", 0x00778899u));
+	EXPECT_FALSE (meta.get_uint24_optional ("MIS").has_value ());
+	EXPECT_FALSE (meta.get_uint24_optional (zero_key).has_value ());
+	EXPECT_FALSE (meta.get_uint24_optional (short_key).has_value ());
+	ASSERT_TRUE (meta.get_uint24_optional ("UXX").has_value ());
+	EXPECT_EQ (0x00a1b2c3u, meta.get_uint24 (uint24_key, 0));
+	EXPECT_EQ (0x00a1b2c3u, meta.get_uint24_optional (uint24_key).value ());
+
+	EXPECT_EQ (static_cast<int64_t> (-10), meta.get_int64 (zero_key, static_cast<int64_t> (-10)));
+	EXPECT_FALSE (meta.get_int64_optional ("ZER").has_value ());
+	EXPECT_EQ (0x123456789abcdef0ULL, meta.get_uint64 ("SHT", 0x123456789abcdef0ULL));
+	EXPECT_FALSE (meta.get_uint64_optional (short_key).has_value ());
+}
+
+TEST (ChunkMeta, NumericValuesWithEmbeddedZeroBytesRemainExact)
+{
+	ChunkMeta meta {};
+	const uint16_t int16_key {ChunkMeta::key_to_bin ("IOA")};
+	const uint16_t uint24_high_key {ChunkMeta::key_to_bin ("UHI")};
+	const uint16_t uint24_low_key {ChunkMeta::key_to_bin ("ULO")};
+	meta.add_int16 (int16_key, static_cast<int16_t> (1));
+	meta.add_uint24 (uint24_high_key, 0x010000u);
+	meta.add_uint24 (uint24_low_key, 0x000100u);
+
+	EXPECT_EQ (static_cast<int16_t> (1), meta.get_int16 ("IOA", static_cast<int16_t> (-1)));
+	EXPECT_EQ (static_cast<int16_t> (1), meta.get_int16 (int16_key, static_cast<int16_t> (-1)));
+	ASSERT_TRUE (meta.get_int16_optional ("IOA").has_value ());
+	ASSERT_TRUE (meta.get_int16_optional (int16_key).has_value ());
+	EXPECT_EQ (static_cast<int16_t> (1), meta.get_int16_optional ("IOA").value ());
+	EXPECT_EQ (static_cast<int16_t> (1), meta.get_int16_optional (int16_key).value ());
+
+	EXPECT_EQ (0x010000u, meta.get_uint24 ("UHI", 0xabcdefu));
+	EXPECT_EQ (0x010000u, meta.get_uint24 (uint24_high_key, 0xabcdefu));
+	ASSERT_TRUE (meta.get_uint24_optional ("UHI").has_value ());
+	ASSERT_TRUE (meta.get_uint24_optional (uint24_high_key).has_value ());
+	EXPECT_EQ (0x010000u, meta.get_uint24_optional ("UHI").value ());
+	EXPECT_EQ (0x010000u, meta.get_uint24_optional (uint24_high_key).value ());
+
+	EXPECT_EQ (0x000100u, meta.get_uint24 ("ULO", 0xabcdefu));
+	EXPECT_EQ (0x000100u, meta.get_uint24 (uint24_low_key, 0xabcdefu));
+	ASSERT_TRUE (meta.get_uint24_optional ("ULO").has_value ());
+	ASSERT_TRUE (meta.get_uint24_optional (uint24_low_key).has_value ());
+	EXPECT_EQ (0x000100u, meta.get_uint24_optional ("ULO").value ());
+	EXPECT_EQ (0x000100u, meta.get_uint24_optional (uint24_low_key).value ());
+}
+
 TEST (ChunkMeta, get_value_optional)
 {
 	ChunkMeta meta;

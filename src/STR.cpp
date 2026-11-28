@@ -115,8 +115,11 @@ namespace shaga {
 				}
 			}
 
-			if (std::numeric_limits<T>::is_signed == false && true == is_negative) {
+			if ((false == std::numeric_limits<T>::is_signed) && (true == is_negative)) {
 				// Unsigned type can't store negative values
+				cThrow ("Out of range"sv);
+			}
+			else if ((true == is_negative) && ((static_cast<uint64_t> (std::numeric_limits<T>::max ()) + 1) < out)) {
 				cThrow ("Out of range"sv);
 			}
 			else if (false == is_negative) {
@@ -562,6 +565,10 @@ namespace shaga {
 
 	void STR::replace (std::string &str, const std::string_view what, const std::string_view with)
 	{
+		if (true == what.empty ()) {
+			return;
+		}
+
 		size_t pos = 0;
 		while (true) {
 			pos = str.find (what, pos);
