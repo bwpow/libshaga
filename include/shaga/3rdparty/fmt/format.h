@@ -2430,22 +2430,21 @@ template <typename Char, typename UInt,
 		  FMT_ENABLE_IF(std::is_integral<UInt>::value)>
 inline auto write_significand(Char* out, UInt significand, int significand_size,
 							  int integral_size, Char decimal_point) -> Char* {
-  if (!decimal_point) return format_decimal(out, significand, significand_size);
-  out += significand_size + 1;
-  Char* end = out;
-  int floating_size = significand_size - integral_size;
-  for (int i = floating_size / 2; i > 0; --i) {
-	out -= 2;
-	write2digits(out, static_cast<size_t>(significand % 100));
+  if (Char() == decimal_point) {
+	return format_decimal(out, significand, significand_size);
+  }
+  // GCC PR 125187: use offsets from the buffer start to expose the write bounds.
+  for (int offset{significand_size - 1}; (offset > integral_size); offset -= 2) {
+	write2digits(out + offset, static_cast<size_t>(significand % 100));
 	significand /= 100;
   }
-  if (floating_size % 2 != 0) {
-	*--out = static_cast<Char>('0' + significand % 10);
+  if (0 != (significand_size - integral_size) % 2) {
+	out[integral_size + 1] = static_cast<Char>('0' + significand % 10);
 	significand /= 10;
   }
-  *--out = decimal_point;
-  format_decimal(out - integral_size, significand, integral_size);
-  return end;
+  out[integral_size] = decimal_point;
+  format_decimal(out, significand, integral_size);
+  return out + significand_size + 1;
 }
 
 template <typename OutputIt, typename UInt, typename Char,
