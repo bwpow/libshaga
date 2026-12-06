@@ -848,29 +848,28 @@ namespace shaga {
 			data = nlohmann::json::parse (file.get (), nullptr, true, true);
 		}
 		catch (const std::exception &e) {
+			/* fclose can update the offset shared by both descriptors. */
+			file.reset ();
 			try { seek (original_pos, SEEK::SET); } catch (...) { }
 			cThrow ("Error parsing JSON: {}"sv, e.what ());
 		}
 		catch (...) {
+			file.reset ();
 			try { seek (original_pos, SEEK::SET); } catch (...) { }
 			throw;
 		}
 
 		#ifdef OS_WIN
 			const __int64 new_pos = ::_ftelli64 (file.get ());
-			if (new_pos < 0) {
-				try { seek (original_pos, SEEK::SET); } catch (...) { }
-				cThrow ("Error telling position in file"sv);
-			}
 		#else
 			const off_t new_pos = ::ftello (file.get ());
-			if (new_pos < 0) {
-				try { seek (original_pos, SEEK::SET); } catch (...) { }
-				cThrow ("Error telling position in file"sv);
-			}
 		#endif // OS_WIN
 
 		file.reset ();
+		if (0 > new_pos) {
+			try { seek (original_pos, SEEK::SET); } catch (...) { }
+			cThrow ("Error telling position in file"sv);
+		}
 		seek (static_cast<off64_t>(new_pos), SEEK::SET);
 	}
 
