@@ -98,11 +98,12 @@ namespace shaga {
 
 			class RAW_SIGNATURE_ENTRY {
 				public:
-					mbedtls_pk_context _ctx;
-					mbedtls_ecp_keypair *ec {nullptr};
+					mbedtls_mpi r {};
+					mbedtls_mpi s {};
 
 					RAW_SIGNATURE_ENTRY (const std::string_view curve_type, const std::string_view sgn_raw);
 					~RAW_SIGNATURE_ENTRY ();
+					int verify (mbedtls_ecp_keypair *const key, const std::string_view hsh) const;
 					RAW_SIGNATURE_ENTRY (const RAW_SIGNATURE_ENTRY &) = delete;
 					RAW_SIGNATURE_ENTRY& operator= (const RAW_SIGNATURE_ENTRY &) = delete;
 					RAW_SIGNATURE_ENTRY (RAW_SIGNATURE_ENTRY &&) = delete;

@@ -9,6 +9,8 @@ All rights reserved.
 
 #ifdef SHAGA_FULL
 
+#include "DiSigMbedTLS.h"
+
 namespace shaga {
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  Static functions  ///////////////////////////////////////////////////////////////////////////////////////////
@@ -30,8 +32,24 @@ namespace shaga {
 		ret = ::mbedtls_pk_setup (&_ctx, ::mbedtls_pk_info_from_type (MBEDTLS_PK_ECKEY));
 		check_error (ret);
 
-		mbedtls_ecp_keypair *ec = ::mbedtls_pk_ec (_ctx);
+		mbedtls_ecp_keypair *const ec {::mbedtls_pk_ec (_ctx)};
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		DiSigMbedTLSGroup group {};
+		check_error (::mbedtls_ecp_group_load (&group.value, curve_info->grp_id));
+		const size_t len {2 * ::mbedtls_mpi_size (&group.value.P)};
+		if (len > key.size ()) {
+			cThrow ("DiSig error: Raw data too short"sv);
+		}
+		if (len != key.size ()) {
+			cThrow ("DiSig error: Extra raw data for selected curve type"sv);
+		}
 
+		unsigned char point[1 + 2 * MBEDTLS_ECP_MAX_BYTES] {0x04};
+		::memcpy (point + 1, key.data (), len);
+		DiSigMbedTLSPoint public_key {};
+		check_error (::mbedtls_ecp_point_read_binary (&group.value, &public_key.value, point, len + 1));
+		check_error (::mbedtls_ecp_set_public_key (curve_info->grp_id, ec, &public_key.value));
+		#else
 		ret = ::mbedtls_ecp_group_load (&ec->grp, curve_info->grp_id);
 		check_error (ret);
 
@@ -57,6 +75,7 @@ namespace shaga {
 		if (pos != key.size ()) {
 			cThrow ("DiSig error: Extra raw data for selected curve type"sv);
 		}
+		#endif
 
 		return 0;
 	}
@@ -103,57 +122,55 @@ namespace shaga {
 
 	DiSigVerify::RAW_SIGNATURE_ENTRY::RAW_SIGNATURE_ENTRY (const std::string_view curve_type, const std::string_view sgn_raw)
 	{
-		int ret;
-
-		const mbedtls_ecp_curve_info *curve_info = ::mbedtls_ecp_curve_info_from_name (s_c_str (curve_type));
+		const mbedtls_ecp_curve_info *const curve_info {::mbedtls_ecp_curve_info_from_name (s_c_str (curve_type))};
 		if (nullptr == curve_info) {
 			cThrow ("DiSig error: Unknown curve '{}'"sv, curve_type);
 		}
 
-		::mbedtls_pk_init (&_ctx);
+		const size_t len {(static_cast<size_t> (curve_info->bit_size) + 7) / 8};
+		if ((2 * len) > sgn_raw.size ()) {
+			cThrow ("DiSig error: Raw data too short"sv);
+		}
+		if ((2 * len) != sgn_raw.size ()) {
+			cThrow ("DiSig error: Extra raw data for selected curve type"sv);
+		}
 
+		::mbedtls_mpi_init (&r);
+		::mbedtls_mpi_init (&s);
 		try {
-			ret = ::mbedtls_pk_setup (&_ctx, ::mbedtls_pk_info_from_type (MBEDTLS_PK_ECKEY));
-			check_error (ret);
-
-			ec = ::mbedtls_pk_ec (_ctx);
-
-			ret = ::mbedtls_ecp_group_load (&ec->grp, curve_info->grp_id);
-			check_error (ret);
-
-			size_t pos {0};
-			const size_t len = ::mbedtls_mpi_size (&ec->grp.P);
-
-			auto func = [&](mbedtls_mpi *P) -> void {
-				if (pos > sgn_raw.size () || len > (sgn_raw.size () - pos)) {
-					cThrow ("DiSig error: Raw data too short"sv);
-				}
-
-				ret = ::mbedtls_mpi_read_binary (P, reinterpret_cast<const uint8_t *>(sgn_raw.data () + pos), len);
-				check_error (ret);
-
-				pos += len;
-			};
-
-			/* We are using Q.X and Q.Y as r and s for signature! */
-			func (&ec->Q.X);
-			func (&ec->Q.Y);
-
-			if (pos != sgn_raw.size ()) {
-				cThrow ("DiSig error: Extra raw data for selected curve type"sv);
-			}
+			const auto *const data {reinterpret_cast<const unsigned char *> (sgn_raw.data ())};
+			check_error (::mbedtls_mpi_read_binary (&r, data, len));
+			check_error (::mbedtls_mpi_read_binary (&s, data + len, len));
 		}
 		catch (...) {
-			ec = nullptr;
-			::mbedtls_pk_free (&_ctx);
+			::mbedtls_mpi_free (&r);
+			::mbedtls_mpi_free (&s);
 			throw;
 		}
 	}
 
 	DiSigVerify::RAW_SIGNATURE_ENTRY::~RAW_SIGNATURE_ENTRY ()
 	{
-		ec = nullptr;
-		::mbedtls_pk_free (&_ctx);
+		::mbedtls_mpi_free (&r);
+		::mbedtls_mpi_free (&s);
+	}
+
+	int DiSigVerify::RAW_SIGNATURE_ENTRY::verify (mbedtls_ecp_keypair *const key, const std::string_view hsh) const
+	{
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		DiSigMbedTLSGroup group {};
+		DiSigMbedTLSPoint public_key {};
+		const int ret {::mbedtls_ecp_export (key, &group.value, nullptr, &public_key.value)};
+		if (0 != ret) {
+			return ret;
+		}
+		mbedtls_ecp_group *const grp {&group.value};
+		const mbedtls_ecp_point *const point {&public_key.value};
+		#else
+		mbedtls_ecp_group *const grp {&key->grp};
+		const mbedtls_ecp_point *const point {&key->Q};
+		#endif
+		return ::mbedtls_ecdsa_verify (grp, reinterpret_cast<const unsigned char *> (hsh.data ()), hsh.size (), point, &r, &s);
 	}
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -259,18 +276,11 @@ namespace shaga {
 		RAW_SIGNATURE_ENTRY sgn (curve_type, sgn_raw);
 
 		for (DEC_CTX_ENTRY &entry : _dec_ctx_list) {
-			if (mbedtls_pk_get_type (&entry._ctx) != MBEDTLS_PK_ECKEY) {
+			if (MBEDTLS_PK_ECKEY != ::mbedtls_pk_get_type (&entry._ctx)) {
 				/* This key is not suitable for ECDSA */
 				return false;
 			}
-			mbedtls_ecp_keypair *ec = ::mbedtls_pk_ec (entry._ctx);
-			const int ret = ::mbedtls_ecdsa_verify (
-				&(ec->grp),
-				reinterpret_cast<const unsigned char *> (hsh.data ()),
-				hsh.size (),
-				&(ec->Q),
-				&sgn.ec->Q.X,
-				&sgn.ec->Q.Y);
+			const int ret {sgn.verify (::mbedtls_pk_ec (entry._ctx), hsh)};
 
 			if (0 == ret) {
 				key_name_out.assign (entry._name);
@@ -289,18 +299,11 @@ namespace shaga {
 
 		/* TODO: This can be run in parallel when available */
 		return std::any_of (_dec_ctx_list.begin (), _dec_ctx_list.end (), [&hsh, &sgn](DEC_CTX_ENTRY &entry) -> bool {
-			if (::mbedtls_pk_get_type (&entry._ctx) != MBEDTLS_PK_ECKEY) {
+			if (MBEDTLS_PK_ECKEY != ::mbedtls_pk_get_type (&entry._ctx)) {
 				/* This key is not suitable for ECDSA */
 				return false;
 			}
-			mbedtls_ecp_keypair *ec = ::mbedtls_pk_ec (entry._ctx);
-			const int ret = ::mbedtls_ecdsa_verify (
-				&(ec->grp),
-				reinterpret_cast<const unsigned char *> (hsh.data ()),
-				hsh.size (),
-				&(ec->Q),
-				&sgn.ec->Q.X,
-				&sgn.ec->Q.Y);
+			const int ret {sgn.verify (::mbedtls_pk_ec (entry._ctx), hsh)};
 
 			return (0 == ret);
 		});

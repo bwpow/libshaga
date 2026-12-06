@@ -9,6 +9,8 @@ All rights reserved.
 
 #ifdef SHAGA_FULL
 
+#include "DiSigMbedTLS.h"
+
 namespace shaga {
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  Static functions  ///////////////////////////////////////////////////////////////////////////////////////////
@@ -23,6 +25,28 @@ namespace shaga {
 		randutils::mt19937_r_rng *const _rng = reinterpret_cast<randutils::mt19937_r_rng *> (p_rng);
 		_rng->generate_n<uint8_t> (output, output_len);
 		return 0;
+	}
+
+	static int _parse_private_key (mbedtls_pk_context *const ctx, const char *const key, const size_t key_len,
+		const std::string_view pass, [[maybe_unused]] randutils::mt19937_r_rng &rng)
+	{
+		const auto *const key_data {reinterpret_cast<const unsigned char *> (key)};
+		const auto *const pass_data {reinterpret_cast<const unsigned char *> (pass.data ())};
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		return ::mbedtls_pk_parse_key (ctx, key_data, key_len, pass_data, pass.size (), _random_for_mbedtls, &rng);
+		#else
+		return ::mbedtls_pk_parse_key (ctx, key_data, key_len, pass_data, pass.size ());
+		#endif
+	}
+
+	static int _parse_private_key_file (mbedtls_pk_context *const ctx, const char *const fname, const char *const pass,
+		[[maybe_unused]] randutils::mt19937_r_rng &rng)
+	{
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		return ::mbedtls_pk_parse_keyfile (ctx, fname, pass, _random_for_mbedtls, &rng);
+		#else
+		return ::mbedtls_pk_parse_keyfile (ctx, fname, pass);
+		#endif
 	}
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -79,8 +103,7 @@ namespace shaga {
 		::mbedtls_pk_free (&_enc_ctx);
 		::mbedtls_pk_init (&_enc_ctx);
 
-		const int ret = ::mbedtls_pk_parse_key (&_enc_ctx, reinterpret_cast<const unsigned char *> (s_c_str (key)), key.size () + 1,
-			reinterpret_cast<const unsigned char *> (pass.data ()), pass.size ());
+		const int ret {_parse_private_key (&_enc_ctx, s_c_str (key), key.size () + 1, pass, _rng)};
 		check_error (ret);
 
 		can_do (_enc_ctx);
@@ -91,7 +114,7 @@ namespace shaga {
 		::mbedtls_pk_free (&_enc_ctx);
 		::mbedtls_pk_init (&_enc_ctx);
 
-		const int ret = ::mbedtls_pk_parse_key (&_enc_ctx, reinterpret_cast<const unsigned char *> (s_c_str (key)), key.size () + 1, nullptr, 0);
+		const int ret {_parse_private_key (&_enc_ctx, s_c_str (key), key.size () + 1, {}, _rng)};
 		check_error (ret);
 
 		can_do (_enc_ctx);
@@ -102,8 +125,7 @@ namespace shaga {
 		::mbedtls_pk_free (&_enc_ctx);
 		::mbedtls_pk_init (&_enc_ctx);
 
-		const int ret = ::mbedtls_pk_parse_key (&_enc_ctx, reinterpret_cast<const unsigned char *> (key.data ()), key.size (),
-			reinterpret_cast<const unsigned char *> (pass.data ()), pass.size ());
+		const int ret {_parse_private_key (&_enc_ctx, key.data (), key.size (), pass, _rng)};
 		check_error (ret);
 
 		can_do (_enc_ctx);
@@ -114,7 +136,7 @@ namespace shaga {
 		::mbedtls_pk_free (&_enc_ctx);
 		::mbedtls_pk_init (&_enc_ctx);
 
-		const int ret = ::mbedtls_pk_parse_key (&_enc_ctx, reinterpret_cast<const unsigned char *> (key.data ()), key.size (), nullptr, 0);
+		const int ret {_parse_private_key (&_enc_ctx, key.data (), key.size (), {}, _rng)};
 		check_error (ret);
 
 		can_do (_enc_ctx);
@@ -125,7 +147,7 @@ namespace shaga {
 		::mbedtls_pk_free (&_enc_ctx);
 		::mbedtls_pk_init (&_enc_ctx);
 
-		const int ret = ::mbedtls_pk_parse_keyfile (&_enc_ctx, s_c_str (fname), s_c_str (pass));
+		const int ret {_parse_private_key_file (&_enc_ctx, s_c_str (fname), s_c_str (pass), _rng)};
 		check_error (ret);
 
 		can_do (_enc_ctx);
@@ -136,7 +158,7 @@ namespace shaga {
 		::mbedtls_pk_free (&_enc_ctx);
 		::mbedtls_pk_init (&_enc_ctx);
 
-		const int ret = ::mbedtls_pk_parse_keyfile (&_enc_ctx, s_c_str (fname), nullptr);
+		const int ret {_parse_private_key_file (&_enc_ctx, s_c_str (fname), nullptr, _rng)};
 		check_error (ret);
 
 		can_do (_enc_ctx);
@@ -203,22 +225,29 @@ namespace shaga {
 
 	std::string DiSigPrivate::get_private_key_raw (void)
 	{
-		if (mbedtls_pk_get_type (&_enc_ctx) != MBEDTLS_PK_ECKEY) {
+		if (MBEDTLS_PK_ECKEY != ::mbedtls_pk_get_type (&_enc_ctx)) {
 			cThrow ("DiSig error: Raw export is only supported for EC keys"sv);
 		}
 		const mbedtls_ecp_keypair *const ec = ::mbedtls_pk_ec (_enc_ctx);
 
-		const size_t expected_len = ::mbedtls_mpi_size (&ec->grp.P);
-		const size_t len = ::mbedtls_mpi_size (&ec->d);
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		DiSigMbedTLSGroup group {};
+		DiSigMbedTLSInteger key {};
+		check_error (::mbedtls_ecp_export (ec, &group.value, &key.value, nullptr));
+		const size_t expected_len {::mbedtls_mpi_size (&group.value.P)};
+		const mbedtls_mpi *const d {&key.value};
+		#else
+		const size_t expected_len {::mbedtls_mpi_size (&ec->grp.P)};
+		const mbedtls_mpi *const d {&ec->d};
+		#endif
+		const size_t len {::mbedtls_mpi_size (d)};
 
-		if (len != expected_len) {
+		if (expected_len != len) {
 			cThrow ("DiSig error: Output size does not match expected length"sv);
 		}
 
-		const int ret = ::mbedtls_mpi_write_binary (&ec->d, _output_buf, sizeof (_output_buf));
-		check_error (ret);
-
-		return std::string (reinterpret_cast<const char *> (_output_buf) + sizeof (_output_buf) - len, len);
+		check_error (::mbedtls_mpi_write_binary (d, _output_buf, len));
+		return std::string (reinterpret_cast<const char *> (_output_buf), len);
 	}
 
 	std::string DiSigPrivate::get_public_key_pem (void)
@@ -240,11 +269,25 @@ namespace shaga {
 
 	std::string DiSigPrivate::get_public_key_raw (void)
 	{
-		if (::mbedtls_pk_get_type (&_enc_ctx) != MBEDTLS_PK_ECKEY) {
+		if (MBEDTLS_PK_ECKEY != ::mbedtls_pk_get_type (&_enc_ctx)) {
 			cThrow ("DiSig error: Raw export is only supported for EC keys"sv);
 		}
 		const mbedtls_ecp_keypair *const ec = ::mbedtls_pk_ec (_enc_ctx);
 
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		const mbedtls_ecp_curve_info *const curve {::mbedtls_ecp_curve_info_from_grp_id (::mbedtls_ecp_keypair_get_group_id (ec))};
+		if (nullptr == curve) {
+			cThrow ("DiSig error: Unknown curve"sv);
+		}
+		const size_t width {(static_cast<size_t> (curve->bit_size) + 7) / 8};
+		size_t len {0};
+		check_error (::mbedtls_ecp_write_public_key (ec, MBEDTLS_ECP_PF_UNCOMPRESSED, &len, _output_buf, sizeof (_output_buf)));
+		/* The raw format omits the point tag and requires both coordinates to occupy the full width. */
+		if (((2 * width + 1) != len) || (0x04 != _output_buf[0]) || (0 == _output_buf[1]) || (0 == _output_buf[1 + width])) {
+			cThrow ("DiSig error: Output size does not match expected length"sv);
+		}
+		return std::string (reinterpret_cast<const char *> (_output_buf + 1), len - 1);
+		#else
 		const size_t expected_len = ::mbedtls_mpi_size (&ec->grp.P);
 
 		std::string output;
@@ -265,15 +308,24 @@ namespace shaga {
 		}
 
 		return output;
+		#endif
 	}
 
 	std::string DiSigPrivate::sign (const mbedtls_md_type_t md_alg, const std::string_view hsh)
 	{
 		check_hash (md_alg, hsh);
 
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		unsigned char sgn[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
+		#else
 		unsigned char sgn[MBEDTLS_MPI_MAX_SIZE];
+		#endif
 		size_t sgn_len {0};
-		const int ret =  ::mbedtls_pk_sign (&_enc_ctx, md_alg, reinterpret_cast<const unsigned char *> (hsh.data ()), hsh.size (), sgn, &sgn_len, _random_for_mbedtls, &_rng);
+		const int ret {::mbedtls_pk_sign (&_enc_ctx, md_alg, reinterpret_cast<const unsigned char *> (hsh.data ()), hsh.size (), sgn,
+			#if MBEDTLS_VERSION_MAJOR >= 3
+				sizeof (sgn),
+			#endif
+			&sgn_len, _random_for_mbedtls, &_rng)};
 		check_error (ret);
 
 		return std::string (reinterpret_cast<const char *> (sgn), sgn_len);
@@ -281,10 +333,20 @@ namespace shaga {
 
 	std::string DiSigPrivate::sign_raw (const mbedtls_md_type_t md_alg, const std::string_view hsh)
 	{
-		if (::mbedtls_pk_get_type (&_enc_ctx) != MBEDTLS_PK_ECKEY) {
+		if (MBEDTLS_PK_ECKEY != ::mbedtls_pk_get_type (&_enc_ctx)) {
 			cThrow ("DiSig error: Raw export is only supported for EC keys"sv);
 		}
-		::mbedtls_ecp_keypair *const ec = ::mbedtls_pk_ec (_enc_ctx);
+		mbedtls_ecp_keypair *const ec {::mbedtls_pk_ec (_enc_ctx)};
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		DiSigMbedTLSGroup group {};
+		DiSigMbedTLSInteger key {};
+		check_error (::mbedtls_ecp_export (ec, &group.value, &key.value, nullptr));
+		mbedtls_ecp_group *const grp {&group.value};
+		const mbedtls_mpi *const d {&key.value};
+		#else
+		mbedtls_ecp_group *const grp {&ec->grp};
+		const mbedtls_mpi *const d {&ec->d};
+		#endif
 
 		mbedtls_mpi r;
 		mbedtls_mpi s;
@@ -294,11 +356,15 @@ namespace shaga {
 
 		try {
 			{
-				const int ret = ::mbedtls_ecdsa_sign_det (&(ec->grp), &r, &s, &(ec->d), reinterpret_cast<const unsigned char *> (hsh.data ()), hsh.size (), md_alg);
+				#if MBEDTLS_VERSION_MAJOR >= 3
+				const int ret {::mbedtls_ecdsa_sign_det_ext (grp, &r, &s, d, reinterpret_cast<const unsigned char *> (hsh.data ()), hsh.size (), md_alg, _random_for_mbedtls, &_rng)};
+				#else
+				const int ret {::mbedtls_ecdsa_sign_det (grp, &r, &s, d, reinterpret_cast<const unsigned char *> (hsh.data ()), hsh.size (), md_alg)};
+				#endif
 				check_error (ret);
 			}
 
-			const size_t expected_len = ::mbedtls_mpi_size (&ec->grp.P);
+			const size_t expected_len = ::mbedtls_mpi_size (&grp->P);
 
 			std::string output;
 			output.reserve (expected_len * 2);

@@ -7,6 +7,14 @@ All rights reserved.
 *******************************************************************************/
 #include "shaga/common.h"
 
+#if defined(SHAGA_FULL)
+	#if MBEDTLS_VERSION_MAJOR >= 3
+		#define SHAGA_MBEDTLS_SHA(function) function
+	#else
+		#define SHAGA_MBEDTLS_SHA(function) function##_ret
+	#endif
+#endif
+
 namespace shaga {
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -135,7 +143,7 @@ namespace shaga {
 #ifdef SHAGA_FULL
 		const size_t sze = _get_digest_result_size (ReDataConfig::DIGEST::SHA256);
 		out.resize (sze);
-		const int ret = ::mbedtls_sha256_ret (
+		const int ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256) (
 			reinterpret_cast<const uint8_t *> (plain.data ()),
 			plain.size (),
 			reinterpret_cast<uint8_t *> (out.data ()),
@@ -154,7 +162,7 @@ namespace shaga {
 #ifdef SHAGA_FULL
 		const size_t sze = _get_digest_result_size (ReDataConfig::DIGEST::SHA512);
 		out.resize (sze);
-		const int ret = ::mbedtls_sha512_ret (
+		const int ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512) (
 			reinterpret_cast<const uint8_t *> (plain.data ()),
 			plain.size (),
 			reinterpret_cast<uint8_t *> (out.data ()),
@@ -314,54 +322,54 @@ namespace shaga {
 			if (DIGEST::HMAC_SHA256 == _used_digest) {
 				mbedtls_sha256_context ctx;
 				::mbedtls_sha256_init (&ctx);
-				ret = ::mbedtls_sha256_starts_ret (&ctx, 0);
+				ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_starts) (&ctx, 0);
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_update_ret (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.ipad.data ()), _cache_digest.ipad.size ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_update) (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.ipad.data ()), _cache_digest.ipad.size ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_update_ret (&ctx, reinterpret_cast<const unsigned char *> (plain.data ()), plain.size ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_update) (&ctx, reinterpret_cast<const unsigned char *> (plain.data ()), plain.size ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_finish_ret (&ctx, inner.data ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_finish) (&ctx, inner.data ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_starts_ret (&ctx, 0);
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_starts) (&ctx, 0);
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_update_ret (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.opad.data ()), _cache_digest.opad.size ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_update) (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.opad.data ()), _cache_digest.opad.size ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_update_ret (&ctx, inner.data (), 32);
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_update) (&ctx, inner.data (), 32);
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha256_finish_ret (&ctx, result.data ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256_finish) (&ctx, result.data ());
 				}
 				::mbedtls_sha256_free (&ctx);
 			}
 			else {
 				mbedtls_sha512_context ctx;
 				::mbedtls_sha512_init (&ctx);
-				ret = ::mbedtls_sha512_starts_ret (&ctx, 0);
+				ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_starts) (&ctx, 0);
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_update_ret (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.ipad.data ()), _cache_digest.ipad.size ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_update) (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.ipad.data ()), _cache_digest.ipad.size ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_update_ret (&ctx, reinterpret_cast<const unsigned char *> (plain.data ()), plain.size ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_update) (&ctx, reinterpret_cast<const unsigned char *> (plain.data ()), plain.size ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_finish_ret (&ctx, inner.data ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_finish) (&ctx, inner.data ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_starts_ret (&ctx, 0);
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_starts) (&ctx, 0);
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_update_ret (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.opad.data ()), _cache_digest.opad.size ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_update) (&ctx, reinterpret_cast<const unsigned char *> (_cache_digest.opad.data ()), _cache_digest.opad.size ());
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_update_ret (&ctx, inner.data (), 64);
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_update) (&ctx, inner.data (), 64);
 				}
 				if (0 == ret) {
-					ret = ::mbedtls_sha512_finish_ret (&ctx, result.data ());
+					ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512_finish) (&ctx, result.data ());
 				}
 				::mbedtls_sha512_free (&ctx);
 			}

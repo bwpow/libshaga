@@ -7,6 +7,14 @@ All rights reserved.
 *******************************************************************************/
 #include "shaga/common.h"
 
+#if defined(SHAGA_FULL)
+	#if MBEDTLS_VERSION_MAJOR >= 3
+		#define SHAGA_MBEDTLS_SHA(function) function
+	#else
+		#define SHAGA_MBEDTLS_SHA(function) function##_ret
+	#endif
+#endif
+
 namespace shaga {
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	//  SHA-256  ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -17,7 +25,7 @@ namespace shaga {
 #ifdef SHAGA_FULL
 		const size_t sze {32};
 		std::string output (sze, '\0');
-		const int ret = ::mbedtls_sha256_ret (
+		const int ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha256) (
 			reinterpret_cast<const uint8_t *> (buf),
 			len,
 			reinterpret_cast<uint8_t *> (output.data ()),
@@ -42,7 +50,7 @@ namespace shaga {
 #ifdef SHAGA_FULL
 		const size_t sze {64};
 		std::string output (sze, '\0');
-		const int ret = ::mbedtls_sha512_ret (
+		const int ret = ::SHAGA_MBEDTLS_SHA(mbedtls_sha512) (
 			reinterpret_cast<const uint8_t *> (buf),
 			len,
 			reinterpret_cast<uint8_t *> (output.data ()),

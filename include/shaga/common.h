@@ -150,7 +150,8 @@ All rights reserved.
 
 	/* Used in DiSig */
 	#include <mbedtls/pk.h>
-	#include <mbedtls/md_internal.h>
+	#include <mbedtls/md.h>
+	#include <mbedtls/version.h>
 
 	#include <mbedtls/error.h>
 
@@ -177,8 +178,8 @@ All rights reserved.
 
 #include "3rdparty/json.hpp"
 
-	/* Use literals for ""s, ""sv and ""_json */
-	using namespace std::literals;
+/* Use literals for ""s, ""sv and ""_json */
+using namespace std::literals;
 using namespace nlohmann::literals;
 
 #ifndef INT64_C

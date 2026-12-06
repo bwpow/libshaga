@@ -40,12 +40,12 @@ namespace shaga {
 			cThrow ("DiSig error: null error"sv);
 		}
 
-		const mbedtls_ecp_group *const grp = &(ec->grp);
-		if (nullptr == grp) {
-			cThrow ("DiSig error: null error"sv);
-		}
-
-		const mbedtls_ecp_curve_info *const info = ::mbedtls_ecp_curve_info_from_grp_id (grp->id);
+		#if MBEDTLS_VERSION_MAJOR >= 3
+		const mbedtls_ecp_group_id group_id {::mbedtls_ecp_keypair_get_group_id (ec)};
+		#else
+		const mbedtls_ecp_group_id group_id {ec->grp.id};
+		#endif
+		const mbedtls_ecp_curve_info *const info {::mbedtls_ecp_curve_info_from_grp_id (group_id)};
 		if (nullptr == info) {
 			cThrow ("DiSig error: null error"sv);
 		}
@@ -77,13 +77,14 @@ namespace shaga {
 
 	void DiSigCommon::check_hash (const mbedtls_md_type_t md_alg, const std::string_view hsh) const
 	{
-		const mbedtls_md_info_t *info = ::mbedtls_md_info_from_type (md_alg);
+		const mbedtls_md_info_t *const info {::mbedtls_md_info_from_type (md_alg)};
 		if (nullptr == info) {
 			cThrow ("DiSig error: Unknown hash type"sv);
 		}
 
-		if (info->size != static_cast<int> (hsh.size ())) {
-			cThrow ("DiSig error: Hash {} expects {} bytes but {} bytes provided"sv, info->name, info->size, hsh.size ());
+		const size_t size {::mbedtls_md_get_size (info)};
+		if (size != hsh.size ()) {
+			cThrow ("DiSig error: Hash {} expects {} bytes but {} bytes provided"sv, ::mbedtls_md_get_name (info), size, hsh.size ());
 		}
 	}
 }
