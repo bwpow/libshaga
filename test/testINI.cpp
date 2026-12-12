@@ -800,3 +800,45 @@ TEST (INI, ConcurrentAtomicSavesRemainParseable)
 }
 #endif // SHAGA_THREADING
 #endif // OS_WIN
+
+TEST (INI, invalid_references_leave_values_and_array_shape_untouched)
+{
+	INI ini;
+	ini.load_buffer ("[s]\nkeep=ok\nkeep&=missing\nkeep[]&=missing\nghost&=missing\nphantom[]&=s//keep\nkeep&=\n"sv, false, false, true);
+	INI expected;
+	expected.load_buffer ("[s]\nkeep=ok\n"sv, false, false);
+	EXPECT_EQ (expected.save_to_buffer (), ini.save_to_buffer ());
+	EXPECT_EQ (expected.save_to_json (), ini.save_to_json ());
+
+	for (const auto line : {"=x"sv, "[]=x"sv, "&=x"sv, "[]&=x"sv, "x&="sv, "x[]&=  "sv, "x&=/a"sv, "x&=s/"sv, "x&=s//a"sv, "x&=s/a/b"sv}) {
+		EXPECT_THROW (ini.load_buffer ("[s]\na=ok\n"s + std::string (line), false, false, false), CommonException);
+	}
+}
+
+TEST (INI, references_copy_before_replacement_and_append)
+{
+	INI ini;
+	ini.load_buffer ("[s]\na=one\na&=a\nb&=a\nb[]&=b\n[t]\nc&=s/b\nc[]&=s/a\n"sv, false, false);
+	EXPECT_EQ ((COMMON_LIST {"one", "one", "one"}), ini.get_list ("t", "c"));
+}
+
+TEST (INI, empty_values_roundtrip_in_both_modes)
+{
+	for (const bool lenient : {false, true}) {
+		INI ini;
+		ini.load_buffer ("[s]\nx=\ny[]=\nz[]=one\nz[]=   \ncopy&=x\n"sv, false, false, lenient);
+		EXPECT_EQ (""s, ini.get_string ("s", "x", "missing"sv));
+		EXPECT_EQ (""s, ini.get_string ("s", "copy", "missing"sv));
+		EXPECT_EQ ((COMMON_LIST {""}), ini.get_list ("s", "y"));
+		EXPECT_EQ ((COMMON_LIST {"one", ""}), ini.get_list ("s", "z"));
+		const std::string saved {ini.save_to_buffer ()};
+		EXPECT_NE (std::string::npos, saved.find ("y[]="));
+		INI restored;
+		restored.load_buffer (saved, false, false, lenient);
+		EXPECT_EQ (saved, restored.save_to_buffer ());
+		TempIniFile file {make_temp_ini_path ()};
+		ini.save_to_file (file.path ());
+		restored.load_file (file.path (), false, false, lenient);
+		EXPECT_EQ (saved, restored.save_to_buffer ());
+	}
+}

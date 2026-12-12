@@ -472,3 +472,20 @@ TEST (Chunk, channel)
 		EXPECT_TRUE (v1[i].get_payload () == v2[i].get_payload ());
 	}
 }
+
+TEST (Chunk, maximum_size_covers_both_length_prefixes_and_destination)
+{
+	for (const size_t size : {0x7FU, 0x80U, 0x3FFFU, 0x4000U, 0x1FFFFFU, 0x200000U}) {
+		Chunk chunk {0x1234, "ABCD"};
+		chunk.set_destination_hwid (0x4567);
+		chunk.set_payload (std::string (size, 'p'));
+		chunk.set_cbor (std::vector<uint8_t> (size, 0x42));
+		const std::string wire {chunk.to_bin ()};
+		EXPECT_EQ (16 + 2 * (size + BIN::from_size (size).size ()), wire.size ());
+		EXPECT_LE (wire.size (), chunk.get_max_bytes ());
+		size_t offset {0};
+		Chunk decoded {wire, offset};
+		EXPECT_EQ (wire.size (), offset);
+		EXPECT_EQ (wire, decoded.to_bin ());
+	}
+}

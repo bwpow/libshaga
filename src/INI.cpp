@@ -303,7 +303,7 @@ namespace shaga {
 		}
 
 		const size_t pos = line.find_first_of ('=');
-		if (pos == std::string_view::npos || pos == 0 || pos == (line.size () - 1)) {
+		if ((std::string_view::npos == pos) || (0 == pos)) {
 			cThrow ("Malformed line '{}'"sv, line);
 		}
 
@@ -313,54 +313,51 @@ namespace shaga {
 		STR::rtrim (line_key);
 		STR::ltrim (line_val);
 
-		bool append = false;
-		bool refer = false;
-
-		if (line_key.size () > 1 && line_key.back () == '&') {
-			/* This is reference to some other value */
-			line_key.remove_suffix (1);
-			STR::trim (line_key);
-			refer = true;
-		}
-
-		if (line_key.size () > 2 && line_key.substr (line_key.size () - 2) == "[]"sv) {
-			line_key.remove_suffix (2);
-			append = true;
-		}
-
-		COMMON_LIST &vec = get_list_ref (ini_map, INI_KEY {active_section, line_key}, true);
-
-		if (true == append) {
-			auto it = ini_map.find (INI_KEY {active_section, line_key});
-			if (it != ini_map.end ()) {
-				it->first.array = true;
-			}
-		}
-
-		if (append == false) {
-			vec.clear ();
-		}
-
+		const bool refer {'&' == line_key.back ()};
 		if (true == refer) {
-			COMMON_VECTOR refval = STR::split<COMMON_VECTOR> (line_val, "/"sv);
+			line_key.remove_suffix (1);
+			STR::rtrim (line_key);
+		}
 
-			INI_KEY key = [] (const auto &_active_section, const auto &_refval, const auto &_line_val) -> INI_KEY {
-				if (_refval.size () == 1) {
-					return INI_KEY{_active_section, _line_val};
-				}
-				else if (_refval.size () == 2) {
-					return INI_KEY{_refval[0], _refval[1]};
-				}
-				else {
-					cThrow ("Malformed reference. Reference has to contain either key from current section or section/key."sv);
-				}
-			} (active_section, refval, line_val);
+		const bool append {(2 <= line_key.size ()) && ("[]"sv == line_key.substr (line_key.size () - 2))};
+		if (true == append) {
+			line_key.remove_suffix (2);
+			STR::rtrim (line_key);
+		}
+		if (true == line_key.empty ()) {
+			cThrow ("Missing key in '{}'"sv, line);
+		}
 
-			COMMON_LIST referenced_list = get_list_copy (ini_map, key);
-			vec.splice (vec.end (), std::move (referenced_list));
+		/* Resolve and copy before touching the destination, including for self references. */
+		COMMON_LIST values;
+		if (true == refer) {
+			std::string_view section {active_section};
+			const size_t slash {line_val.find ('/')};
+			if (std::string_view::npos != slash) {
+				section = line_val.substr (0, slash);
+				STR::rtrim (section);
+				line_val.remove_prefix (slash + 1);
+				STR::ltrim (line_val);
+				if ((true == section.empty ()) || (std::string_view::npos != line_val.find ('/'))) {
+					cThrow ("Malformed reference in '{}'"sv, line);
+				}
+			}
+			if (true == line_val.empty ()) {
+				cThrow ("Missing reference key in '{}'"sv, line);
+			}
+			values = get_list_copy (ini_map, INI_KEY {section, line_val});
 		}
 		else {
-			vec.emplace_back (line_val);
+			values.emplace_back (line_val);
+		}
+
+		const auto dest {ini_map.try_emplace (INI_KEY {active_section, line_key}).first};
+		if (true == append) {
+			dest->first.array = true;
+			dest->second.splice (dest->second.end (), values);
+		}
+		else {
+			dest->second.swap (values);
 		}
 	}
 

@@ -294,9 +294,8 @@ namespace shaga {
 
 	size_t Chunk::get_max_bytes (void) const
 	{
-		size_t len {8};
-
-		len += sizeof (HWID) * 3;
+		/* Full type word, source, destination mask and address, and two BIN::from_size prefixes. */
+		size_t len {sizeof (uint32_t) + (3 * sizeof (HWID)) + (2 * 4)};
 		len += _tracert_hops.size () * (sizeof (HWID) + 1);
 		len += get_payload<std::string_view> ().size ();
 		len += _cbor.size ();
