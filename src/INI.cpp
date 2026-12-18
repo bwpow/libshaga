@@ -373,7 +373,17 @@ namespace shaga {
 			}
 		}
 
+		struct ParseFileGuard {
+			COMMON_DEQUE &files;
+
+			~ParseFileGuard ()
+			{
+				files.pop_back ();
+			}
+		};
+
 		_nested_parse_file.emplace_back (fname);
+		const ParseFileGuard guard {_nested_parse_file};
 		P::debug_print ("INI: Parsing file '{}' nest level {}"sv, fname, _nested_parse_file.size ());
 
 		std::string active_section;
@@ -400,8 +410,6 @@ namespace shaga {
 				}
 			});
 		}
-
-		_nested_parse_file.pop_back ();
 	}
 
 	void INI::parse_file (const std::string_view fname, const bool allow_include, const bool allow_missing)

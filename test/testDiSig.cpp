@@ -168,6 +168,45 @@ TEST (DiSig, raw)
 	}
 }
 
+#if defined (MBEDTLS_ECP_DP_SECP521R1_ENABLED)
+TEST (DiSig, raw_p521_padding)
+{
+	constexpr size_t width {66};
+	constexpr std::string_view curve {"secp521r1"sv};
+
+	/* SEC1 ECPrivateKey with scalar 1 and no explicit public point. */
+	std::string scalar {};
+	scalar.resize (width, '\0');
+	scalar.back () = '\x01';
+	DiSigPrivate priv {};
+	const std::string der {"\x30\x50\x02\x01\x01\x04\x42"s + scalar + std::string {"\xa0\x07\x06\x05\x2b\x81\x04\x00\x23", 9}};
+	ASSERT_EQ (82u, der.size ());
+	priv.set_private_key_der (der);
+	EXPECT_EQ (scalar, priv.get_private_key_raw ());
+
+	const std::string point {priv.get_public_key_raw ()};
+	ASSERT_EQ (2 * width, point.size ());
+	EXPECT_EQ ('\0', point[0]);
+	EXPECT_EQ ('\x01', point[width]);
+	DiSigVerify pub {};
+	pub.add_public_key_raw (curve, point);
+
+	bool padded_r {false};
+	bool padded_s {false};
+	for (char value {0}; value < 8; ++value) {
+		std::string digest {};
+		digest.resize (32, value);
+		const std::string signature {priv.sign_raw (MBEDTLS_MD_SHA256, digest)};
+		ASSERT_EQ (2 * width, signature.size ());
+		padded_r = ((true == padded_r) || ('\0' == signature[0]));
+		padded_s = ((true == padded_s) || ('\0' == signature[width]));
+		EXPECT_TRUE (pub.verify_raw (curve, MBEDTLS_MD_SHA256, digest, signature));
+	}
+	EXPECT_TRUE (padded_r);
+	EXPECT_TRUE (padded_s);
+}
+#endif
+
 TEST (DiSig, genkey)
 {
 	std::string name;

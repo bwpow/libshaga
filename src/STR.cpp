@@ -64,6 +64,7 @@ namespace shaga {
 			T result;
 			uint64_t out {0};
 			bool is_negative {false};
+			bool has_digit {false};
 
 			enum class Stage {
 				START_SPACES,
@@ -106,6 +107,7 @@ namespace shaga {
 						case Stage::START_SPACES:
 						case Stage::DIGITS:
 							_to_uint_process_char (out, static_cast <uint8_t> (*iter), static_cast<uint64_t> (base));
+							has_digit = true;
 							stage = Stage::DIGITS;
 							break;
 
@@ -113,6 +115,10 @@ namespace shaga {
 							cThrow ("Unrecognized character"sv);
 					}
 				}
+			}
+
+			if (false == has_digit) {
+				cThrow ("Expected at least one digit"sv);
 			}
 
 			if ((false == std::numeric_limits<T>::is_signed) && (true == is_negative)) {

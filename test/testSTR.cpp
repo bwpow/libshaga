@@ -120,6 +120,20 @@ TEST (STR, bool)
 	EXPECT_TRUE (STR::from_int (static_cast <bool> (false)) == "false");
 }
 
+TEST (STR, integer_requires_digit)
+{
+	for (const auto input : {""sv, "   "sv, "+"sv, "-"sv, "'''"sv, " -'' "sv, "+' "sv}) {
+		EXPECT_THROW (STR::to_int32 (input), CommonException);
+		EXPECT_THROW (STR::to_uint32 (input), CommonException);
+		EXPECT_FALSE (STR::to_int32_optional (input).has_value ());
+		EXPECT_FALSE (STR::to_int_optional<uint32_t> (input).has_value ());
+	}
+
+	EXPECT_EQ (0, STR::to_int32 (" 0 "sv));
+	EXPECT_EQ (-1234, STR::to_int32 ("-1'234"sv));
+	EXPECT_EQ (255u, STR::to_uint32_optional ("f'f"sv, 16));
+}
+
 TEST (STR, uint8)
 {
 	EXPECT_TRUE (STR::to_uint8 ("0") == 0);

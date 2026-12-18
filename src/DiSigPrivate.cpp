@@ -240,14 +240,10 @@ namespace shaga {
 		const size_t expected_len {::mbedtls_mpi_size (&ec->grp.P)};
 		const mbedtls_mpi *const d {&ec->d};
 		#endif
-		const size_t len {::mbedtls_mpi_size (d)};
-
-		if (expected_len != len) {
-			cThrow ("DiSig error: Output size does not match expected length"sv);
-		}
-
-		check_error (::mbedtls_mpi_write_binary (d, _output_buf, len));
-		return std::string (reinterpret_cast<const char *> (_output_buf), len);
+		std::string output {};
+		output.resize (expected_len);
+		check_error (::mbedtls_mpi_write_binary (d, reinterpret_cast<unsigned char *> (output.data ()), expected_len));
+		return output;
 	}
 
 	std::string DiSigPrivate::get_public_key_pem (void)
@@ -283,29 +279,17 @@ namespace shaga {
 		size_t len {0};
 		check_error (::mbedtls_ecp_write_public_key (ec, MBEDTLS_ECP_PF_UNCOMPRESSED, &len, _output_buf, sizeof (_output_buf)));
 		/* The raw format omits the point tag and requires both coordinates to occupy the full width. */
-		if (((2 * width + 1) != len) || (0x04 != _output_buf[0]) || (0 == _output_buf[1]) || (0 == _output_buf[1 + width])) {
+		if (((2 * width + 1) != len) || (0x04 != _output_buf[0])) {
 			cThrow ("DiSig error: Output size does not match expected length"sv);
 		}
 		return std::string (reinterpret_cast<const char *> (_output_buf + 1), len - 1);
 		#else
-		const size_t expected_len = ::mbedtls_mpi_size (&ec->grp.P);
-
-		std::string output;
-		output.reserve (expected_len * 2);
-
-		auto func = [&](const mbedtls_mpi *P) -> void {
-			const size_t len = ::mbedtls_mpi_size (P);
-			const int ret = ::mbedtls_mpi_write_binary (P, _output_buf, sizeof (_output_buf));
-			check_error (ret);
-			output.append (reinterpret_cast<const char *> (_output_buf) + sizeof (_output_buf) - len, len);
-		};
-
-		func (&ec->Q.X);
-		func (&ec->Q.Y);
-
-		if (output.size () != (expected_len * 2)) {
-			cThrow ("DiSig error: Output size does not match expected length"sv);
-		}
+		const size_t width {::mbedtls_mpi_size (&ec->grp.P)};
+		std::string output {};
+		output.resize (2 * width);
+		unsigned char *const data {reinterpret_cast<unsigned char *> (output.data ())};
+		check_error (::mbedtls_mpi_write_binary (&ec->Q.X, data, width));
+		check_error (::mbedtls_mpi_write_binary (&ec->Q.Y, data + width, width));
 
 		return output;
 		#endif
@@ -364,24 +348,12 @@ namespace shaga {
 				check_error (ret);
 			}
 
-			const size_t expected_len = ::mbedtls_mpi_size (&grp->P);
-
-			std::string output;
-			output.reserve (expected_len * 2);
-
-			auto func = [&](const mbedtls_mpi *P) -> void {
-				const size_t len = ::mbedtls_mpi_size (P);
-				const int ret = ::mbedtls_mpi_write_binary (P, _output_buf, sizeof (_output_buf));
-				check_error (ret);
-				output.append (reinterpret_cast<const char *> (_output_buf) + sizeof (_output_buf) - len, len);
-			};
-
-			func (&r);
-			func (&s);
-
-			if (output.size () != (expected_len * 2)) {
-				cThrow ("DiSig error: Output size does not match expected length"sv);
-			}
+			const size_t width {::mbedtls_mpi_size (&grp->P)};
+			std::string output {};
+			output.resize (2 * width);
+			unsigned char *const data {reinterpret_cast<unsigned char *> (output.data ())};
+			check_error (::mbedtls_mpi_write_binary (&r, data, width));
+			check_error (::mbedtls_mpi_write_binary (&s, data + width, width));
 
 			::mbedtls_mpi_free (&r);
 			::mbedtls_mpi_free (&s);

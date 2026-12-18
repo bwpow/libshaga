@@ -170,6 +170,18 @@ TEST (INI, get_optional)
 	EXPECT_FALSE (missing.has_value ());
 }
 
+TEST (INI, integer_requires_digit)
+{
+	INI ini {};
+	for (const auto input : {""sv, "   "sv, "+"sv, "-"sv, "'''"sv}) {
+		ini.set_string ("main", "count", input, false);
+		EXPECT_THROW (ini.get_int32 ("main", "count", 42), CommonException);
+		EXPECT_FALSE (ini.get_uint32_optional ("main", "count").has_value ());
+	}
+	ini.set_string ("main", "count", "1'234"sv, false);
+	EXPECT_EQ (1234, ini.get_int32 ("main", "count", 42));
+}
+
 TEST (INI, get_string_optional)
 {
 	INI ini;
@@ -258,6 +270,28 @@ TEST (INI, load_buffer_ignore_broken_lines)
 
 	EXPECT_THROW (ini.load_buffer (buf, false, false), CommonException);
 }
+
+#ifndef OS_WIN
+TEST (INI, missing_require_restores_parent_directory)
+{
+	TempIniDirectory dir {make_temp_ini_path ()};
+	ASSERT_TRUE (std::filesystem::create_directory (dir.path ()));
+	const std::string parent {dir.path () + "/parent.ini"};
+	{
+		ShFile out {parent, ShFile::mW};
+		out.write ("@require=missing/file.ini\n@include=child.ini\n"sv);
+	}
+	{
+		ShFile out {dir.path () + "/child.ini", ShFile::mW};
+		out.write ("[main]\nvalue=42\n"sv);
+	}
+
+	INI ini {};
+	EXPECT_THROW (ini.load_file (parent, false, true, false), CommonException);
+	ASSERT_NO_THROW (ini.load_file (parent, false, true, true));
+	EXPECT_EQ (42U, ini.get_uint32 ("main", "value", 0));
+}
+#endif // OS_WIN
 
 TEST (INI, load_file_ignore_broken_lines)
 {

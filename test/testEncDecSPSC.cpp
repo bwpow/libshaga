@@ -954,3 +954,50 @@ TEST (EncDecSPSC, mt_encoder_publication_keeps_size_and_byte_count_alive)
 	EXPECT_EQ (0U, encoder.get_stored_bytes ());
 }
 #endif // SHAGA_THREADING
+
+TEST (EncDecSPSC, seqpacket_invalid_offset)
+{
+	SeqPacketDecodeSPSC<SPSCDataPreAlloc> decoder {32, 4};
+	std::string out {"unchanged"};
+	decoder.throw_at_nonfatal_error (false);
+	EXPECT_NO_THROW (decoder.push_buffer (nullptr, 2, 1));
+	EXPECT_FALSE (decoder.pop_buffer (out));
+	EXPECT_EQ ("unchanged", out);
+	decoder.throw_at_nonfatal_error (true);
+	EXPECT_THROW (decoder.push_buffer (nullptr, 2, 1), CommonException);
+	EXPECT_THROW (decoder.push_buffer (nullptr, 1, 1), CommonException);
+	EXPECT_EQ (3U, decoder.get_err_count ());
+	decoder.push_buffer ("x\x01\0\0z", 1, 5);
+	ASSERT_TRUE (decoder.pop_buffer (out));
+	EXPECT_EQ ("z", out);
+}
+
+TEST (EncDecSPSC, pop_retries_after_allocation_failure)
+{
+	class FailOnceData : public SPSCDataPreAlloc
+	{
+		private:
+			mutable bool _fail {true};
+
+		public:
+			using SPSCDataPreAlloc::SPSCDataPreAlloc;
+
+			uint_fast32_t size (void) const override
+			{
+				if (true == _fail) {
+					_fail = false;
+					throw std::bad_alloc {};
+				}
+				return SPSCDataPreAlloc::size ();
+			}
+	};
+
+	SeqPacketDecodeSPSC<FailOnceData> decoder {32, 4};
+	std::string out {"unchanged"};
+	decoder.push_buffer ("\x01\0\0z", 0, 4);
+	EXPECT_THROW (decoder.pop_buffer (out), std::bad_alloc);
+	EXPECT_EQ ("unchanged", out);
+	ASSERT_TRUE (decoder.pop_buffer (out));
+	EXPECT_EQ ("z", out);
+	EXPECT_FALSE (decoder.pop_buffer (out));
+}

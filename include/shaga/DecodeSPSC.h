@@ -245,7 +245,22 @@ namespace shaga
 					}
 				#endif // SHAGA_THREADING
 
-				out.assign (reinterpret_cast<const char *> (this->_data[now]->buffer), this->_data[now]->size ());
+				try {
+					out.assign (reinterpret_cast<const char *> (this->_data[now]->buffer), this->_data[now]->size ());
+				}
+				catch (...) {
+					#ifdef OS_LINUX
+					/* Keep the packet readable until assignment succeeds. */
+					ssize_t ret {};
+					do {
+						ret = ::write (_eventfd, &_eventfd_read_val, sizeof (_eventfd_read_val));
+					} while ((ret < 0) && (EINTR == errno));
+					if (sizeof (_eventfd_read_val) != ret) {
+						cThrow ("{}: Unable to restore eventfd notification"sv, _name);
+					}
+					#endif // OS_LINUX
+					throw;
+				}
 				this->_data[now]->free ();
 
 				_SHAGA_SPSC_D_RING (next, now);
@@ -798,13 +813,12 @@ namespace shaga
 		private:
 			virtual void _push_buffer (const uint8_t *const buffer, uint_fast32_t offset, const uint_fast32_t len) override final
 			{
-				const uint_fast32_t sze = len - offset;
-
-				if (HEDLEY_UNLIKELY (sze < 3)) {
+				if (HEDLEY_UNLIKELY ((offset > len) || ((len - offset) < 3))) {
 					this->nonfatal_error ("Message too short"sv);
 					return;
 				}
 
+				const uint_fast32_t sze {len - offset};
 				uint_fast32_t data_length {0};
 
 				try {
