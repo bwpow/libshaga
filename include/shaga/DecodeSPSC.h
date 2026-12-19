@@ -731,9 +731,20 @@ namespace shaga
 						}
 					}
 
-					if (_remaining_data > 0) {
-						this->_curdata->buffer[this->_curdata->inc_size ()] = buffer[offset];
-						--_remaining_data;
+					if (0 < _remaining_data) {
+						if (0 == _remaining_crc) {
+							/* The current byte has already passed the prefix check. */
+							const auto count {std::min (_remaining_data, len - offset)};
+							const auto used {this->_curdata->size ()};
+							this->_curdata->set_size (used + count);
+							::memcpy (this->_curdata->buffer + used, buffer + offset, count);
+							offset += count - 1;
+							_remaining_data -= count;
+						}
+						else {
+							this->_curdata->buffer[this->_curdata->inc_size ()] = buffer[offset];
+							--_remaining_data;
+						}
 
 						if (0 == _remaining_data) {
 							if (_crc8_val != _crc8_expected) {
