@@ -38,6 +38,20 @@ namespace shaga::LINUX {
 	HEDLEY_WARN_UNUSED_RESULT bool login_to_uid (const std::string_view text, uid_t &uid);
 	HEDLEY_WARN_UNUSED_RESULT bool group_to_gid (const std::string_view text, gid_t &gid);
 
+	// Resolve before binding. Empty names preserve the respective kernel-assigned ID.
+	class SocketPermissions {
+		private:
+			mode_t _mode {};
+			uid_t _uid {static_cast<uid_t> (-1)};
+			gid_t _gid {static_cast<gid_t> (-1)};
+
+		public:
+			explicit SocketPermissions (std::string_view mode, std::string_view user = {}, std::string_view group = {});
+
+			// Supply the filesystem identity captured immediately after bind, before listen.
+			void apply (const std::string &path, dev_t device, ino_t inode) const;
+	};
+
 	HEDLEY_WARN_UNUSED_RESULT bool is_file_used (const std::string_view fname);
 }
 

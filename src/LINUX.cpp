@@ -13,6 +13,7 @@ All rights reserved.
 #include <pwd.h>
 #include <grp.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 
 namespace shaga {
 
@@ -261,6 +262,65 @@ namespace shaga {
 		::free (buf);
 
 		return ok;
+	}
+
+	LINUX::SocketPermissions::SocketPermissions (const std::string_view mode, const std::string_view user, const std::string_view group)
+	{
+		if ((true == mode.empty ()) || (std::string_view::npos != mode.find_first_not_of ("01234567"sv))) {
+			cThrow ("Invalid socket mode '{}': expected octal 0000..0777"sv, mode);
+		}
+		for (const char digit : mode) {
+			_mode = (_mode * 8) + (digit - '0');
+			if (_mode > 0777) {
+				cThrow ("Socket mode '{}' exceeds 0777"sv, mode);
+			}
+		}
+
+		if ((false == user.empty ()) && ((std::string_view::npos != user.find ('\0')) ||
+				(false == login_to_uid (user, _uid)) || (static_cast<uid_t> (-1) == _uid))) {
+			cThrow ("Invalid socket user '{}'"sv, user);
+		}
+		if ((false == group.empty ()) && ((std::string_view::npos != group.find ('\0')) ||
+				(false == group_to_gid (group, _gid)) || (static_cast<gid_t> (-1) == _gid))) {
+			cThrow ("Invalid socket group '{}'"sv, group);
+		}
+	}
+
+	void LINUX::SocketPermissions::apply (const std::string &path, const dev_t device, const ino_t inode) const
+	{
+		if (std::string::npos != path.find ('\0')) {
+			cThrow ("Embedded NUL in socket path"sv);
+		}
+		// Pin the filesystem node. The listening descriptor refers to a different inode.
+		const int fd {::open (path.c_str (), O_PATH | O_NOFOLLOW | O_CLOEXEC)};
+		if (fd < 0) {
+			cThrow ("Unable to open socket node '{}': {}"sv, path, strerror (errno));
+		}
+		const ShSocket pin {fd};
+		struct stat st {};
+		if ((0 != ::fstat (fd, &st)) || (false == S_ISSOCK (st.st_mode)) ||
+				(device != st.st_dev) || (inode != st.st_ino) || (::geteuid () != st.st_uid)) {
+			cThrow ("Expected freshly bound socket at '{}'"sv, path);
+		}
+
+		// On older Linux chmod cannot use O_PATH directly. Keep the pin across
+		// both changes, even if chown gives another user rename rights in /dev/shm.
+		const std::string node {"/proc/self/fd/"s + std::to_string (fd)};
+		const bool owner {(static_cast<uid_t> (-1) != _uid)};
+		const bool group {(static_cast<gid_t> (-1) != _gid)};
+		const uid_t uid {(true == owner) ? _uid : st.st_uid};
+		const gid_t gid {(true == group) ? _gid : st.st_gid};
+		if (((true == owner) || (true == group)) && (0 != ::chown (node.c_str (), _uid, _gid))) {
+			cThrow ("Unable to chown socket '{}': {}"sv, path, strerror (errno));
+		}
+		if (0 != ::chmod (node.c_str (), _mode)) {
+			cThrow ("Unable to chmod socket '{}': {}"sv, path, strerror (errno));
+		}
+		if ((0 != ::lstat (path.c_str (), &st)) || (false == S_ISSOCK (st.st_mode)) ||
+				(device != st.st_dev) || (inode != st.st_ino) || (uid != st.st_uid) ||
+				(gid != st.st_gid) || (_mode != (st.st_mode & 07777))) {
+			cThrow ("Socket '{}' changed or permissions did not take effect"sv, path);
+		}
 	}
 
 	HEDLEY_WARN_UNUSED_RESULT bool LINUX::is_file_used (const std::string_view fname)
