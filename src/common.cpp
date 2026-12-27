@@ -7,7 +7,25 @@ All rights reserved.
 *******************************************************************************/
 #include "shaga/common.h"
 
+#if defined (OS_LINUX) && __has_include (<sys/prctl.h>)
+	#include <sys/prctl.h>
+	#include <cerrno>
+#endif
+
 namespace shaga {
+
+	int disable_thp (void) noexcept
+	{
+		#if defined (OS_LINUX) && defined (PR_SET_THP_DISABLE)
+			if (0 != prctl (PR_SET_THP_DISABLE, 1UL, 0UL, 0UL, 0UL)) {
+				const int error {errno};
+				if ((EINVAL != error) && (ENOSYS != error) && (EOPNOTSUPP != error)) {
+					return error;
+				}
+			}
+		#endif
+		return 0;
+	}
 
 	#if BYTE_ORDER == LITTLE_ENDIAN
 		const bool _shaga_compiled_little_endian {true};

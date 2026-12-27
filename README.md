@@ -32,6 +32,15 @@ Four static libraries are produced. There are also four header files, that are t
 	- Header: shagalite_st.h
 	- Library: libshagalite_st.a
 
+## Process memory
+
+Call `shaga::disable_thp ()` early, before starting workers or making large
+allocations, to disable transparent huge pages for the calling Linux process.
+The setting is inherited across fork and exec. It leaves the parent and
+system policy unchanged. All four variants provide this opt-in helper.
+It returns zero on success or when the platform, headers or kernel lack
+support. Other failures return the errno value. The helper never logs or throws.
+
 ## History
 The library was developer as an internal project in 2012. Since then, it has been updated and modified several times, from C++98, C++03, C++11, C++14 to current C++17.
 It is still being used by some old internal projects and therefore it (unfortunately) retains some of its original design. There is a major overhaul planned after C++20 that

@@ -398,6 +398,9 @@ namespace shaga
 
 namespace shaga
 {
+	/* Returns zero on success or lack of support, otherwise the errno value. */
+	int disable_thp (void) noexcept;
+
 	/* Shutdown and exit handling */
 	void add_at_exit_callback (std::function<void (void)> func);
 	HEDLEY_NO_RETURN void _exit (const std::string_view text = ""sv, const int rcode = EXIT_FAILURE, const std::string_view prefix = ""sv) noexcept;
