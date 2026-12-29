@@ -17,7 +17,11 @@ All rights reserved.
  */
 
 #ifndef HALFSIPHASH_ROTL32
-	#define HALFSIPHASH_ROTL32(x, b) (uint32_t)(((x) << (b)) | ((x) >> (32 - (b))))
+	#ifdef SHAGA_HAS_BITOPS
+		#define HALFSIPHASH_ROTL32(x, b) std::rotl<uint32_t> ((x), (b))
+	#else
+		#define HALFSIPHASH_ROTL32(x, b) (uint32_t)(((x) << (b)) | ((x) >> (32 - (b))))
+	#endif
 #endif // HALFSIPHASH_ROTL32
 
 #define HALFSIPHASH_ROUND \

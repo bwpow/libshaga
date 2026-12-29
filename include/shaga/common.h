@@ -190,6 +190,24 @@ using namespace nlohmann::literals;
 	#define UINT64_C(c) (c ## ULL)
 #endif
 
+#if (__cplusplus >= 202002L)
+	#if __has_include(<bit>)
+		#include <bit>
+		#if defined(__cpp_lib_bitops) && (__cpp_lib_bitops >= 201907L)
+			#define SHAGA_HAS_BITOPS
+		#endif
+		#if defined(__cpp_lib_endian) && (__cpp_lib_endian >= 201907L)
+			#define SHAGA_HAS_ENDIAN
+		#endif
+	#endif
+	#if __has_include(<span>)
+		#include <span>
+		#if defined(__cpp_lib_span) && (__cpp_lib_span >= 202002L)
+			#define SHAGA_HAS_SPAN
+		#endif
+	#endif
+#endif
+
 /* Detect endian */
 #if __has_include(<endian.h>)
 	#include <endian.h>
@@ -205,7 +223,12 @@ using namespace nlohmann::literals;
 	#define BIG_ENDIAN __BIG_ENDIAN
 #endif
 
-#if BYTE_ORDER == LITTLE_ENDIAN
+#ifdef SHAGA_HAS_ENDIAN
+	static_assert ((std::endian::little == std::endian::native) || (std::endian::big == std::endian::native), "Unsupported byte order");
+	#define ENDIAN_IS_BIG if constexpr (std::endian::big == std::endian::native) {
+	#define ENDIAN_IS_LITTLE if constexpr (std::endian::little == std::endian::native) {
+	#define ENDIAN_END }
+#elif BYTE_ORDER == LITTLE_ENDIAN
 	#define ENDIAN_IS_BIG if constexpr (false) {
 	#define ENDIAN_IS_LITTLE if constexpr (true) {
 	#define ENDIAN_END }
@@ -415,7 +438,7 @@ namespace shaga
 			shaga::_exit (format, rcode);
 		}
 		try {
-			shaga::_exit (fmt::format (format, args...), rcode);
+			shaga::_exit (fmt::format (fmt::runtime (format), args...), rcode);
 		}
 		catch (...) {
 			shaga::_exit (format, rcode);
@@ -429,7 +452,7 @@ namespace shaga
 			shaga::_exit (format, EXIT_FAILURE);
 		}
 		try {
-			shaga::_exit (fmt::format (format, args...), EXIT_FAILURE);
+			shaga::_exit (fmt::format (fmt::runtime (format), args...), EXIT_FAILURE);
 		}
 		catch (...) {
 			shaga::_exit (format, EXIT_FAILURE);

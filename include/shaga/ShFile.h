@@ -229,7 +229,7 @@ namespace shaga {
 			void print (const std::string_view format, const Args & ... args)
 			{
 				try {
-					write (fmt::format (format, args...));
+					write (fmt::format (fmt::runtime (format), args...));
 				}
 				catch (...) {
 					mark_publication_failed ();
@@ -241,7 +241,7 @@ namespace shaga {
 			void format (const std::string_view format, const Args & ... args)
 			{
 				try {
-					write (fmt::format (format, args...));
+					write (fmt::format (fmt::runtime (format), args...));
 				}
 				catch (...) {
 					mark_publication_failed ();

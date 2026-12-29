@@ -78,9 +78,9 @@ namespace shaga
 			virtual void nonfatal_error (const std::string_view buf) final
 			{
 				#ifdef SHAGA_THREADING
-					_err_count.fetch_add (1, std::memory_order::memory_order_relaxed);
+					_err_count.fetch_add (1, std::memory_order_relaxed);
 				#else
-					++_err_count;
+					_err_count = _err_count + 1;
 				#endif // SHAGA_THREADING
 
 				if (true == _throw_at_error) {
@@ -192,7 +192,7 @@ namespace shaga
 			virtual uint_fast32_t get_err_count (void) const final
 			{
 				#ifdef SHAGA_THREADING
-					return _err_count.load (std::memory_order::memory_order_relaxed);
+					return _err_count.load (std::memory_order_relaxed);
 				#else
 					return _err_count;
 				#endif // SHAGA_THREADING
@@ -201,7 +201,7 @@ namespace shaga
 			virtual uint_fast32_t get_err_count_reset (void) final
 			{
 				#ifdef SHAGA_THREADING
-					return _err_count.exchange (0, std::memory_order::memory_order_acq_rel);
+					return _err_count.exchange (0, std::memory_order_acq_rel);
 				#else
 					return std::exchange (_err_count, 0);
 				#endif // SHAGA_THREADING
@@ -571,9 +571,9 @@ namespace shaga
 						}
 						else {
 							#ifdef SHAGA_THREADING
-								_ignored_bytes.fetch_add (1, std::memory_order::memory_order_relaxed);
+								_ignored_bytes.fetch_add (1, std::memory_order_relaxed);
 							#else
-								_ignored_bytes += 1;
+								_ignored_bytes = _ignored_bytes + 1;
 							#endif // SHAGA_THREADING
 						}
 					}
@@ -584,18 +584,18 @@ namespace shaga
 						else if (_stx[0] == buffer[offset]) {
 							/* This byte is not the second STX character, but it can be the first character of a new STX sequence */
 							#ifdef SHAGA_THREADING
-								_ignored_bytes.fetch_add (1, std::memory_order::memory_order_relaxed);
+								_ignored_bytes.fetch_add (1, std::memory_order_relaxed);
 							#else
-								_ignored_bytes += 1;
+								_ignored_bytes = _ignored_bytes + 1;
 							#endif // SHAGA_THREADING
 						}
 						else {
 							/* Expected second STX character, return to the beginning */
 							_got_stx = 0;
 							#ifdef SHAGA_THREADING
-								_ignored_bytes.fetch_add (2, std::memory_order::memory_order_relaxed);
+								_ignored_bytes.fetch_add (2, std::memory_order_relaxed);
 							#else
-								_ignored_bytes += 2;
+								_ignored_bytes = _ignored_bytes + 2;
 							#endif // SHAGA_THREADING
 						}
 					}
@@ -617,9 +617,9 @@ namespace shaga
 							_remaining_len = UINT32_MAX;
 
 							#ifdef SHAGA_THREADING
-								_ignored_bytes.fetch_add (4, std::memory_order::memory_order_relaxed);
+								_ignored_bytes.fetch_add (4, std::memory_order_relaxed);
 							#else
-								_ignored_bytes += 4;
+								_ignored_bytes = _ignored_bytes + 4;
 							#endif // SHAGA_THREADING
 						}
 						else {
@@ -680,7 +680,7 @@ namespace shaga
 			virtual uint_fast32_t get_ignored_bytes (void) const
 			{
 				#ifdef SHAGA_THREADING
-					return _ignored_bytes.load (std::memory_order::memory_order_relaxed);
+					return _ignored_bytes.load (std::memory_order_relaxed);
 				#else
 					return _ignored_bytes;
 				#endif // SHAGA_THREADING
@@ -689,7 +689,7 @@ namespace shaga
 			virtual uint_fast32_t get_ignored_bytes_reset (void)
 			{
 				#ifdef SHAGA_THREADING
-					return _ignored_bytes.exchange (0, std::memory_order::memory_order_acq_rel);
+					return _ignored_bytes.exchange (0, std::memory_order_acq_rel);
 				#else
 					return std::exchange (_ignored_bytes, 0);
 				#endif // SHAGA_THREADING

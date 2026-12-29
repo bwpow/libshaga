@@ -63,16 +63,16 @@ namespace shaga
 			virtual void push (void) final
 			{
 				#ifdef SHAGA_THREADING
-					_SHAGA_SPSC_D_RING (next, _pos_write.load (std::memory_order::memory_order_relaxed));
+					_SHAGA_SPSC_D_RING (next, _pos_write.load (std::memory_order_relaxed));
 
-					if (next == _pos_read.load (std::memory_order::memory_order_acquire)) {
+					if (next == _pos_read.load (std::memory_order_acquire)) {
 						cThrow ("{}: Ring full"sv, _name);
 					}
 
 					const uint_fast32_t stored_size = _curdata->size ();
 					_stored_bytes.fetch_add (stored_size, std::memory_order_relaxed);
 					/* Publish last: the consumer may free this slot immediately after acquire. */
-					_pos_write.store (next, std::memory_order::memory_order_release);
+					_pos_write.store (next, std::memory_order_release);
 				#else
 					_SHAGA_SPSC_D_RING (next, _pos_write);
 
@@ -81,7 +81,7 @@ namespace shaga
 					}
 
 					_pos_write = next;
-					_stored_bytes += _curdata->size ();
+					_stored_bytes = _stored_bytes + _curdata->size ();
 				#endif // SHAGA_THREADING
 
 				_curdata = _data[next].get ();
@@ -242,11 +242,11 @@ namespace shaga
 				#ifdef SHAGA_THREADING
 					/* Release is required so the producer sees the freed buffers before reusing the slots.
 					Subtract only what was freed here, the producer might have pushed new data concurrently. */
-					this->_pos_read.store (now_read, std::memory_order::memory_order_release);
-					this->_stored_bytes.fetch_sub (freed_bytes, std::memory_order::memory_order_seq_cst);
+					this->_pos_read.store (now_read, std::memory_order_release);
+					this->_stored_bytes.fetch_sub (freed_bytes, std::memory_order_seq_cst);
 				#else
 					this->_pos_read = now_read;
-					this->_stored_bytes -= freed_bytes;
+					this->_stored_bytes = this->_stored_bytes - freed_bytes;
 				#endif // SHAGA_THREADING
 			}
 
@@ -408,11 +408,11 @@ namespace shaga
 				_read_offset = read_offset;
 				#ifdef SHAGA_THREADING
 					/* Release is required so the producer sees the freed buffers before reusing the slots */
-					this->_pos_read.store (now_read, std::memory_order::memory_order_release);
-					this->_stored_bytes.fetch_sub (orig_len, std::memory_order::memory_order_seq_cst);
+					this->_pos_read.store (now_read, std::memory_order_release);
+					this->_stored_bytes.fetch_sub (orig_len, std::memory_order_seq_cst);
 				#else
 					this->_pos_read = now_read;
-					this->_stored_bytes -= orig_len;
+					this->_stored_bytes = this->_stored_bytes - orig_len;
 				#endif // SHAGA_THREADING
 			}
 	};
@@ -449,11 +449,11 @@ namespace shaga
 				#ifdef SHAGA_THREADING
 					/* Release is required so the producer sees the freed buffers before reusing the slots.
 					Subtract only what was freed here, the producer might have pushed new data concurrently. */
-					this->_pos_read.store (now_read, std::memory_order::memory_order_release);
-					this->_stored_bytes.fetch_sub (freed_bytes, std::memory_order::memory_order_seq_cst);
+					this->_pos_read.store (now_read, std::memory_order_release);
+					this->_stored_bytes.fetch_sub (freed_bytes, std::memory_order_seq_cst);
 				#else
 					this->_pos_read = now_read;
-					this->_stored_bytes -= freed_bytes;
+					this->_stored_bytes = this->_stored_bytes - freed_bytes;
 				#endif // SHAGA_THREADING
 			}
 
@@ -468,8 +468,8 @@ namespace shaga
 				}
 
 				#ifdef SHAGA_THREADING
-					uint_fast32_t now_read = this->_pos_read.load (std::memory_order::memory_order_relaxed);
-					const uint_fast32_t now_write = this->_pos_write.load (std::memory_order::memory_order_acquire);
+					uint_fast32_t now_read = this->_pos_read.load (std::memory_order_relaxed);
+					const uint_fast32_t now_write = this->_pos_write.load (std::memory_order_acquire);
 				#else
 					uint_fast32_t now_read = this->_pos_read;
 					const uint_fast32_t now_write = this->_pos_write;
@@ -531,8 +531,8 @@ namespace shaga
 				}
 
 				#ifdef SHAGA_THREADING
-					uint_fast32_t now_read = this->_pos_read.load (std::memory_order::memory_order_relaxed);
-					const uint_fast32_t now_write = this->_pos_write.load (std::memory_order::memory_order_acquire);
+					uint_fast32_t now_read = this->_pos_read.load (std::memory_order_relaxed);
+					const uint_fast32_t now_write = this->_pos_write.load (std::memory_order_acquire);
 				#else
 					uint_fast32_t now_read = this->_pos_read;
 					const uint_fast32_t now_write = this->_pos_write;
@@ -551,11 +551,11 @@ namespace shaga
 
 				#ifdef SHAGA_THREADING
 					/* Release is required so the producer sees the freed buffer before reusing the slot */
-					this->_pos_read.store (now_read, std::memory_order::memory_order_release);
-					this->_stored_bytes.fetch_sub (len, std::memory_order::memory_order_seq_cst);
+					this->_pos_read.store (now_read, std::memory_order_release);
+					this->_stored_bytes.fetch_sub (len, std::memory_order_seq_cst);
 				#else
 					this->_pos_read = now_read;
-					this->_stored_bytes -= len;
+					this->_stored_bytes = this->_stored_bytes - len;
 				#endif // SHAGA_THREADING
 			}
 	};

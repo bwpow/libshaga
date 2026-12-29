@@ -18,7 +18,11 @@ All rights reserved.
  */
 
 #ifndef SIPHASH_ROTL64
-	#define SIPHASH_ROTL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+	#ifdef SHAGA_HAS_BITOPS
+		#define SIPHASH_ROTL64(x, b) std::rotl<uint64_t> ((x), (b))
+	#else
+		#define SIPHASH_ROTL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+	#endif
 #endif // SIPHASH_ROTL64
 
 #define SIPHASH_ROUND \

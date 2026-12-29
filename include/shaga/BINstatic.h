@@ -495,4 +495,27 @@ namespace shaga::BIN {
 
 		return val;
 	}
+
+	#ifdef SHAGA_HAS_SPAN
+		/* Checked little-endian access. A short buffer leaves all arguments unchanged. */
+		template <size_t Extent>
+		[[nodiscard]] inline bool _from_uint32 (const uint32_t val, const std::span<uint8_t, Extent> buf, size_t &pos) noexcept
+		{
+			if ((buf.size () < pos) || (sizeof (val) > buf.size () - pos)) {
+				return false;
+			}
+			_from_uint32 (val, buf.data (), pos);
+			return true;
+		}
+
+		template <typename Byte, size_t Extent, std::enable_if_t<std::is_same_v<std::remove_const_t<Byte>, uint8_t>, bool> = true>
+		[[nodiscard]] inline bool _to_uint32 (uint32_t &val, const std::span<Byte, Extent> buf, size_t &pos) noexcept
+		{
+			if ((buf.size () < pos) || (sizeof (val) > buf.size () - pos)) {
+				return false;
+			}
+			_to_uint32 (val, buf.data (), pos);
+			return true;
+		}
+	#endif
 }

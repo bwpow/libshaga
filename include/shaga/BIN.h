@@ -18,6 +18,11 @@ namespace shaga::BIN
 
 	template <typename T>
 	HEDLEY_WARN_UNUSED_RESULT constexpr size_t count_trailing_zeros (const T x) noexcept {
+		#ifdef SHAGA_HAS_BITOPS
+			if constexpr ((true == std::is_integral_v<T>) && (false == std::is_same_v<std::remove_cv_t<T>, bool>)) {
+				return std::countr_zero (static_cast<std::make_unsigned_t<T>> (x));
+			}
+		#endif
 		return _count_trailing_zeros_helper (x, 0, sizeof (x) * CHAR_BIT);
 	}
 
@@ -28,6 +33,11 @@ namespace shaga::BIN
 
 	template <typename T>
 	HEDLEY_WARN_UNUSED_RESULT constexpr size_t count_zeros (const T x) noexcept {
+		#ifdef SHAGA_HAS_BITOPS
+			if constexpr ((true == std::is_integral_v<T>) && (false == std::is_same_v<std::remove_cv_t<T>, bool>)) {
+				return (sizeof (x) * CHAR_BIT) - std::popcount (static_cast<std::make_unsigned_t<T>> (x));
+			}
+		#endif
 		return _count_zeros_helper (x, 0, sizeof (x) * CHAR_BIT);
 	}
 
@@ -38,6 +48,11 @@ namespace shaga::BIN
 
 	template <typename T>
 	HEDLEY_WARN_UNUSED_RESULT constexpr size_t count_trailing_ones (const T x) noexcept {
+		#ifdef SHAGA_HAS_BITOPS
+			if constexpr ((true == std::is_integral_v<T>) && (false == std::is_same_v<std::remove_cv_t<T>, bool>)) {
+				return std::countr_one (static_cast<std::make_unsigned_t<T>> (x));
+			}
+		#endif
 		return _count_trailing_ones_helper (x, 0, sizeof (x) * CHAR_BIT);
 	}
 
@@ -48,6 +63,11 @@ namespace shaga::BIN
 
 	template <typename T>
 	HEDLEY_WARN_UNUSED_RESULT constexpr size_t count_ones (const T x) noexcept {
+		#ifdef SHAGA_HAS_BITOPS
+			if constexpr ((true == std::is_integral_v<T>) && (false == std::is_same_v<std::remove_cv_t<T>, bool>)) {
+				return std::popcount (static_cast<std::make_unsigned_t<T>> (x));
+			}
+		#endif
 		return _count_ones_helper (x, 0, sizeof (x) * CHAR_BIT);
 	}
 

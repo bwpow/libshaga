@@ -12,7 +12,11 @@ All rights reserved.
  */
 
 #ifndef ROTL64
-	#define ROTL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+	#ifdef SHAGA_HAS_BITOPS
+		#define ROTL64(x, b) std::rotl<uint64_t> ((x), (b))
+	#else
+		#define ROTL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+	#endif
 #endif // ROTL64
 
 // sha3.c

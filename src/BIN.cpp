@@ -29,7 +29,9 @@ namespace shaga {
 
 	bool BIN::is_little_endian (void) noexcept
 	{
-#if BYTE_ORDER == LITTLE_ENDIAN
+#ifdef SHAGA_HAS_ENDIAN
+		return (std::endian::little == std::endian::native);
+#elif BYTE_ORDER == LITTLE_ENDIAN
 		return true;
 #else
 		return false;
@@ -38,7 +40,9 @@ namespace shaga {
 
 	bool BIN::is_big_endian (void) noexcept
 	{
-#if BYTE_ORDER == BIG_ENDIAN
+#ifdef SHAGA_HAS_ENDIAN
+		return (std::endian::big == std::endian::native);
+#elif BYTE_ORDER == BIG_ENDIAN
 		return true;
 #else
 		return false;
