@@ -25,6 +25,21 @@ TEST (SocketPermissions, Validation)
 	EXPECT_THROW ((LINUX::SocketPermissions {"660", "user\0hidden"sv}), std::exception);
 }
 
+TEST (SocketPermissions, Fallback)
+{
+	constexpr auto missing {"missing/socket-id"sv};
+	constexpr auto malformed {"root\0hidden"sv};
+	EXPECT_NO_THROW ((LINUX::SocketPermissions {"0660", missing, missing, "root", "root"}));
+	EXPECT_NO_THROW ((LINUX::SocketPermissions {"0660", "root", "root", malformed, malformed}));
+	EXPECT_THROW ((LINUX::SocketPermissions {"0780", missing, missing, "root", "root"}), std::exception);
+	EXPECT_THROW ((LINUX::SocketPermissions {"660", malformed, "", "root", ""}), std::exception);
+	EXPECT_THROW ((LINUX::SocketPermissions {"660", "", malformed, "", "root"}), std::exception);
+	for (const auto fallback : {""sv, "missing/fallback"sv, malformed}) {
+		EXPECT_THROW ((LINUX::SocketPermissions {"660", missing, "", fallback, "root"}), std::exception);
+		EXPECT_THROW ((LINUX::SocketPermissions {"660", "", missing, "root", fallback}), std::exception);
+	}
+}
+
 TEST (SocketPermissions, BoundNode)
 {
 	const auto base {::getenv ("TMPDIR")};
@@ -58,6 +73,9 @@ TEST (SocketPermissions, BoundNode)
 	check (LINUX::SocketPermissions {"777", name}, 0777);
 	check (LINUX::SocketPermissions {"0600", "", group_name}, 0600);
 	check (LINUX::SocketPermissions {"0660", name, group_name}, 0660);
+	check (LINUX::SocketPermissions {"0600", "", "", "missing/user", "missing/group"}, 0600);
+	check (LINUX::SocketPermissions {"0640", "missing/user", group_name, name, "missing/group"}, 0640);
+	check (LINUX::SocketPermissions {"0660", name, "missing/group", "missing/user", group_name}, 0660);
 	const LINUX::SocketPermissions change {"0666"};
 	EXPECT_THROW (change.apply (path, st.st_dev, st.st_ino + 1), std::exception);
 	ASSERT_EQ (0, ::symlink ("s", link.c_str ()));

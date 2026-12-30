@@ -47,6 +47,9 @@ namespace shaga::LINUX {
 
 		public:
 			explicit SocketPermissions (std::string_view mode, std::string_view user = {}, std::string_view group = {});
+			// Retry only a missing nonempty name. An empty fallback disables that retry.
+			SocketPermissions (std::string_view mode, std::string_view user, std::string_view group,
+					std::string_view user_fallback, std::string_view group_fallback);
 
 			// Supply the filesystem identity captured immediately after bind, before listen.
 			void apply (const std::string &path, dev_t device, ino_t inode) const;

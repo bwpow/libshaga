@@ -1,5 +1,5 @@
 # ShaGa library
-ShaGa library contains collection of functions that are helpful in cross-platform and cross-architecture development. It requires C++17 compiler and should compile in
+ShaGa library contains collection of functions that are helpful in cross-platform and cross-architecture development. It requires C++17/20 compiler and should compile in
 GNU/Linux (primary platform), Windows and MacOS X.
 
 Basic fields covered by this library:
@@ -42,8 +42,8 @@ It returns zero on success or when the platform, headers or kernel lack
 support. Other failures return the errno value. The helper never logs or throws.
 
 ## History
-The library was developer as an internal project in 2012. Since then, it has been updated and modified several times, from C++98, C++03, C++11, C++14 to current C++17.
-It is still being used by some old internal projects and therefore it (unfortunately) retains some of its original design. There is a major overhaul planned after C++20 that
+The library was developer as an internal project in 2012. Since then, it has been updated and modified several times, from C++98, C++03, C++11, C++14, C++17 to current C++20.
+It is still being used by some old internal projects and therefore it (unfortunately) retains some of its original design. There is a major overhaul planned after C++23 that
 will hopefully allow dropping of some outdated functions.
 
 License was changed in 2014 to the [BSD license](LICENSE.md). It also contains code downloaded from the internet. All sources are hopefully documented and mentioned in header
@@ -64,11 +64,11 @@ Since the library is intended to be used only as static, it is compiled with -fP
 
 ## Current progress and future development
 I am currently working on unit tests using [Google Test](https://github.com/google/googletest) that were missing in the original library and slowly modifying
-source code to use C++17 types and structures (like string_view). I am also planning to add documentation in doxygen format and cmake building process.
+source code to use C++17/20 types and structures (like string_view). I am also planning to add documentation in doxygen format and cmake building process.
 
 ## Help needed
 If you are willing to help with documentation, unit tests or building process, please, fork this library. Any help is appreciated.
-The goal is to be able to compile library using any C++17 compiler. Right now, I am using gcc9 and clang9 during development.
+The goal is to be able to compile library using any C++17/20 compiler. Right now, I am using gcc8, gcc16 and clang9 during development.
 
 ## Name
 Name of the library comes from my favorite band [Shadow Gallery]( https://en.wikipedia.org/wiki/Shadow_Gallery).

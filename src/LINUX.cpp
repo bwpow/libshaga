@@ -264,7 +264,39 @@ namespace shaga {
 		return ok;
 	}
 
-	LINUX::SocketPermissions::SocketPermissions (const std::string_view mode, const std::string_view user, const std::string_view group)
+	template <typename ID>
+	static void resolve_socket_id (const std::string_view kind, const std::string_view name, const std::string_view fallback,
+			bool (*lookup) (std::string_view, ID &), ID &id)
+	{
+		if (true == name.empty ()) {
+			return;
+		}
+		for (const auto candidate : {name, fallback}) {
+			if (true == candidate.empty ()) {
+				break;
+			}
+			if (std::string_view::npos != candidate.find ('\0')) {
+				cThrow ("Embedded NUL in socket {}"sv, kind);
+			}
+			if (true == lookup (candidate, id)) {
+				if (static_cast<ID> (-1) == id) {
+					cThrow ("Invalid socket {} '{}'"sv, kind, candidate);
+				}
+				return;
+			}
+		}
+		if (false == fallback.empty ()) {
+			cThrow ("Invalid socket {} '{}' and fallback '{}'"sv, kind, name, fallback);
+		}
+		cThrow ("Invalid socket {} '{}'"sv, kind, name);
+	}
+
+	LINUX::SocketPermissions::SocketPermissions (const std::string_view mode, const std::string_view user, const std::string_view group) :
+		SocketPermissions {mode, user, group, {}, {}}
+	{ }
+
+	LINUX::SocketPermissions::SocketPermissions (const std::string_view mode, const std::string_view user, const std::string_view group,
+			const std::string_view user_fallback, const std::string_view group_fallback)
 	{
 		if ((true == mode.empty ()) || (std::string_view::npos != mode.find_first_not_of ("01234567"sv))) {
 			cThrow ("Invalid socket mode '{}': expected octal 0000..0777"sv, mode);
@@ -276,14 +308,8 @@ namespace shaga {
 			}
 		}
 
-		if ((false == user.empty ()) && ((std::string_view::npos != user.find ('\0')) ||
-				(false == login_to_uid (user, _uid)) || (static_cast<uid_t> (-1) == _uid))) {
-			cThrow ("Invalid socket user '{}'"sv, user);
-		}
-		if ((false == group.empty ()) && ((std::string_view::npos != group.find ('\0')) ||
-				(false == group_to_gid (group, _gid)) || (static_cast<gid_t> (-1) == _gid))) {
-			cThrow ("Invalid socket group '{}'"sv, group);
-		}
+		resolve_socket_id ("user"sv, user, user_fallback, login_to_uid, _uid);
+		resolve_socket_id ("group"sv, group, group_fallback, group_to_gid, _gid);
 	}
 
 	void LINUX::SocketPermissions::apply (const std::string &path, const dev_t device, const ino_t inode) const
